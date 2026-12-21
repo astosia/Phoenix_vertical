@@ -1,11 +1,14 @@
 {
     "author": "astosia",
     "dependencies": {
-        "pebble-clay": "^1.0.4",
-        "pebble-fctx": "^1.5.0",
+        "@rebble/clay": "^1.0.8",
+        "pebble-fctx": "^1.6.5",
         "pebble-fctx-compiler": "^1.2.2"
     },
-    "keywords": [],
+    "keywords": [
+        "c5f12dab-4433-42ab-89c4-dda6d10ef636prod",
+        "c504a693-ad42-4db9-a1a3-60a7fae9b145test"
+    ],
     "name": "phoenix-vertical",
     "pebble": {
         "capabilities": [
@@ -13,7 +16,40 @@
             "configurable",
             "health"
         ],
-        "manifestVersion": 1,
+        "manifestVersion": 2,
+        "usesPermissions": [
+            {
+                "name": "Internet",
+                "parameters": {
+                    "domains": [
+                        "open-meteo.com",
+                        "openweathermap.org"
+                    ]
+                },
+                "reason": "To get the weather shown on the watchface",
+                "required": false
+            },
+            {
+                "name": "Internet",
+                "parameters": {
+                    "domains": [
+                        "photon.komoot.io"
+                    ]
+                },
+                "reason": "To find places when you search for a weather location in settings",
+                "required": false
+            },
+            {
+                "name": "Location",
+                "reason": "To get the weather, sunrise and sunset where you are, when no location is set in settings",
+                "required": false
+            },
+            {
+                "name": "Health",
+                "reason": "To show your step count",
+                "required": false
+            }
+        ],
         "displayName": "phoenix too",
         "enableMultiJS": true,
         "messageKeys": [
@@ -80,68 +116,82 @@
             "SideColor2",
             "SideColor2N",
             "Text6Color",
-            "Text6ColorN"
+            "Text6ColorN",
+            "UseWeather",
+            "LocationQuery",
+            "PreviewPlatformOverride",
+            "VibeMode",
+            "ShowBTQTIcons",
+            "RefreshWeatherOnLaunch",
+            "ShakeToRefreshWeather",
+            "DayTheme",
+            "DayThemeBW",
+            "NightThemeSel",
+            "NightThemeSelBW",
+            "CustomColourMemory",
+            "ReconnectBuzz"
         ],
         "projectType": "native",
         "resources": {
             "media": [
                 {
+                    "characterRegex": "[z]",
                     "file": "fonts/Dripicons.ttf",
-                    "name": "FONT_DRIPICONS_18",
-                    "targetPlatforms": null,
+                    "name": "FONT_DRIPICONS_21",
+                    "targetPlatforms": [
+                        "emery",
+                        "gabbro"
+                    ],
+                    "type": "font"
+                },
+                {
+                    "file": "fonts/Weathericons.ttf",
+                    "name": "FONT_WEATHERICONS_24",
+                    "targetPlatforms": [
+                        "emery",
+                        "gabbro"
+                    ],
                     "type": "font"
                 },
                 {
                     "file": "fonts/Dripicons.ttf",
                     "name": "FONT_DRIPICONS_16",
-                    "targetPlatforms": null,
+                    "targetPlatforms": [
+                        "aplite",
+                        "basalt",
+                        "chalk",
+                        "diorite",
+                        "flint"
+                    ],
                     "type": "font"
                 },
                 {
                     "file": "fonts/Weathericons.ttf",
                     "name": "FONT_WEATHERICONS_20",
-                    "targetPlatforms": null,
+                    "targetPlatforms": [
+                        "aplite",
+                        "basalt",
+                        "chalk",
+                        "diorite",
+                        "flint"
+                    ],
                     "type": "font"
                 },
                 {
                     "file": "fonts/Weathericons.ttf",
                     "name": "FONT_WEATHERICONS_18",
-                    "targetPlatforms": null,
+                    "targetPlatforms": [
+                        "aplite",
+                        "basalt",
+                        "chalk",
+                        "diorite",
+                        "flint"
+                    ],
                     "type": "font"
-                },
-                {
-                    "file": "images/Sunset2",
-                    "name": "IMAGE_SUNSET_ICON2",
-                    "targetPlatforms": null,
-                    "type": "bitmap"
-                },
-                {
-                    "file": "images/sunset",
-                    "name": "IMAGE_SUNSET_ICON",
-                    "targetPlatforms": null,
-                    "type": "bitmap"
-                },
-                {
-                    "file": "images/bt-icon",
-                    "name": "IMAGE_BT_ICON",
-                    "targetPlatforms": null,
-                    "type": "bitmap"
                 },
                 {
                     "file": "data/STEELFISH BIG.ffont",
                     "name": "FONT_STEELFISH",
-                    "targetPlatforms": null,
-                    "type": "raw"
-                },
-                {
-                    "file": "data/Open sans ffont.ffont",
-                    "name": "OPENSANSCON_FFONT",
-                    "targetPlatforms": null,
-                    "type": "raw"
-                },
-                {
-                    "file": "data/DIN.ffont",
-                    "name": "FONT_DINCONBOLD",
                     "targetPlatforms": null,
                     "type": "raw"
                 }
@@ -152,12 +202,15 @@
             "aplite",
             "basalt",
             "chalk",
-            "diorite"
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
         ],
         "uuid": "c5f12dab-4433-42ab-89c4-dda6d10ef636",
         "watchapp": {
             "watchface": true
         }
     },
-    "version": "2.0"
+    "version": "3.0.0"
 }

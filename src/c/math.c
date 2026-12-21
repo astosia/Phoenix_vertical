@@ -1,5 +1,3 @@
-#include <pebble.h>
-
 //Taken from Michael Ehrmann source code of SunClock https://github.com/mehrmann/pebble-sunclock
 #include "math.h"
 

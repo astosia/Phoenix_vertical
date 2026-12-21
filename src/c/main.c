@@ -1,258 +1,467 @@
 #include <pebble.h>
 #include "main.h"
 #include "weekday.h"
-//#include "effect_layer.h"
+#include "weather_icons.h"
+#include "messages.h"
 #include <pebble-fctx/fctx.h>
 #include <pebble-fctx/fpath.h>
 #include <pebble-fctx/ffont.h>
 
-#define ROUND_VERTICAL_PADDING 15
-#define ROTATION_SETTING_DEFAULT 0
-#define ROTATION_SETTING_LEFT    0
-#define ROTATION_SETTING_RIGHT   1
+#if defined(PBL_PLATFORM_APLITE)
+// The prebuilt pebble-fctx library calls gcolor_equal on aplite, but the link only finds it when
+// the app's own code calls it too (the old effects.c did). Keep this while using the npm fctx.
+bool prv_fctx_needs_gcolor_equal(GColor a, GColor b) { return gcolor_equal(a, b); }
+#endif
+
+//////////////////////////////////////////////
+//// Layout: one block per screen geometry ////
+//////////////////////////////////////////////
+// Every position is written once, in the 144x168 (rect) or 180x180 (round) layout the face was
+// designed in. Time 2 (emery, 200x228) scales the rect layout up and Round 2 (gabbro, 260x260)
+// scales the round one by 260/180 = 13/9, so the older watches keep exactly the numbers they had.
+#if defined(PBL_PLATFORM_EMERY)
+  #define LX(v) (((v) * 200 + 72) / 144)
+  #define LY(v) (((v) * 228 + 84) / 168)
+#elif defined(PBL_PLATFORM_GABBRO)
+  #define LX(v) (((v) * 13 + 4) / 9)
+  #define LY(v) LX(v)
+#else
+  #define LX(v) (v)
+  #define LY(v) (v)
+#endif
+// A rect scaled edge by edge, so neighbouring boxes still meet exactly
+#define R(x, y, w, h) {{LX(x), LY(y)}, {LX((x) + (w)) - LX(x), LY((y) + (h)) - LY(y)}}
+
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+  #define BIG_SCREEN 1   // bigger system fonts and icon fonts
+#endif
+
+typedef struct {
+  GRect HourBand, MinuteBand, RightBand, LeftBand;
+  // right column: weather
+  GRect WindKtsNow, WindDirNow, Temp, IconNow, TempHi, IconFore, TempLow, WindDirAve, WindKtsAve;
+  // left column: date, sunrise/sunset, moon, steps, battery
+  GRect Date, Date2, Sunset, SunsetIcon, Moon, Steps, Battery, BTIcon, QTIcon;
+  int16_t hour_x, hour_y, min_x, min_y, time_size;   // the big digits (fctx), centred on x, y
+} UIConfig;
+
+static const UIConfig config = {
+#ifdef PBL_ROUND   // chalk, gabbro
+  .HourBand   = R(56, 0, 68, 90),
+  .MinuteBand = R(56, 90, 68, 90),
+  .RightBand  = R(124, 0, 56, 180),
+  .LeftBand   = R(0, 0, 56, 180),
+
+  .WindKtsNow = R(150, 49, 28, 20),
+  .WindDirNow = R(150, 67, 28, 20),
+  .Temp       = R(122, 34, 38, 20),
+  .IconNow    = R(122, 56, 38, 40),
+  .TempHi     = R(122, 78, 38, 20),
+  .IconFore   = R(122, 100, 38, 40),
+  .TempLow    = R(122, 122, 38, 20),
+  .WindDirAve = R(150, 93, 28, 20),
+  .WindKtsAve = R(150, 109, 28, 20),
+
+  .Date       = R(22, 26, 32, 40),
+  .Date2      = R(22, 38, 32, 40),
+  .Sunset     = R(0, 122, 54, 20),
+  .SunsetIcon = R(28, 104, 28, 20),
+  .Moon       = R(28, 139, 28, 20),
+  .Steps      = R(0, 78, 50, 20),
+  .Battery    = R(22, 66, 32, 20),
+  .BTIcon     = R(122, 144, 38, 20),
+  .QTIcon     = R(122, 22, 38, 20),
+
+  .hour_x = LX(90), .hour_y = LY(46),
+  .min_x  = LX(90), .min_y  = LY(131),
+  .time_size = LY(96),
+#else              // aplite, basalt, diorite, flint, emery
+  .HourBand   = R(38, 0, 68, 84),
+  .MinuteBand = R(38, 84, 68, 84),
+  .RightBand  = R(106, 0, 38, 168),
+  .LeftBand   = R(0, 0, 38, 168),
+
+  .WindKtsNow = R(106, 0, 38, 20),
+  .WindDirNow = R(106, 16, 38, 20),
+  .Temp       = R(106, 28, 38, 20),
+  .IconNow    = R(106, 50, 38, 40),
+  .TempHi     = R(106, 72, 38, 20),
+  .IconFore   = R(106, 94, 38, 40),
+  .TempLow    = R(106, 116, 38, 20),
+  .WindDirAve = R(106, 134, 38, 20),
+  .WindKtsAve = R(106, 148, 38, 20),
+
+  .Date       = R(0, 0, 38, 16),
+  .Date2      = R(0, 16, 38, 40),
+  .Sunset     = R(0, 72, 38, 20),
+  .SunsetIcon = R(0, 54, 38, 20),
+  .Moon       = R(0, 94, 38, 20),
+  .Steps      = R(0, 134, 38, 20),
+  .Battery    = R(0, 152, 38, 20),
+  .BTIcon     = R(0, 120, 19, 20),
+  .QTIcon     = R(18, 120, 19, 20),
+
+  .hour_x = LX(72), .hour_y = LY(40),
+  .min_x  = LX(72), .min_y  = LY(125),
+  .time_size = LY(96),
+#endif
+};
 
 //Static and initial vars
-static GFont //FontHour,
-  FontDate, FontDate2, FontSunset, FontWeather, FontBattery, FontSteps, FontIcon, FontIcon2, FontIcon3,FontCity, FontWeatherIcons, FontWind;
-char
-  tempstring[44],
-  condstring[44],
-  citistring[44],
-  windstring[44],
-  windavestring[44],
-  sunsetstring[44],
-  sunrisestring[44],
-  iconnowstring[8],
-  iconforestring[8],
-  windiconnowstring[8],
-  windiconavestring[8],
-  templowstring[44],
-  temphistring[44],
-  moonstring[44];
+static GFont FontDate, FontDate2, FontSunset, FontWeather, FontBattery, FontSteps,
+  FontIcon, FontIcon2, FontWeatherIcons, FontWind;
 
 FFont* time_font;
 
 static Window * s_window;
-
-
-//GColor color_loser;
-//GColor color_winner;
 
 static Layer * s_canvas_to_be_rotated;
 static Layer * s_canvas;
 static Layer * s_canvas_sunset_icon;
 static Layer * s_canvas_bt_icon;
 static Layer * s_canvas_qt_icon;
-//static Layer * s_canvas_step_icon;
 
 Layer * hour_area_layer;
 Layer * minute_area_layer;
 static TextLayer *s_step_layer;
 
-static int s_hours, s_minutes, s_weekday, s_day, s_loop, s_countdown;
+static int s_hours, s_minutes, s_weekday, s_day;
 
-static char* weather_conditions[] = {
-    "\U0000F07B", // 'unknown': 0,
-    "\U0000F00D", // 'clear': 1,
-    "\U0000F00D", // 'sunny': 2,
-    "\U0000F002", // 'partlycloudy': 3,
-    "\U0000F041", // 'mostlycloudy': 4,
-    "\U0000F00C", // 'mostlysunny': 5,
-    "\U0000F002", // 'partlysunny': 6,
-    "\U0000F013", // 'cloudy': 7,
-    "\U0000F019", // 'rain': 8,
-    "\U0000F01B", // 'snow': 9,
-    "\U0000F01D", // 'tstorms': 10,
-    "\U0000F0b5", // 'sleat': 11,
-    "\U0000F00A", // 'flurries': 12,
-    "\U0000F0b6", // 'hazy': 13,
-    "\U0000F01D", // 'chancetstorms': 14,
-    "\U0000F01B", // 'chancesnow': 15,
-    "\U0000F0b5", // 'chancesleat': 16,
-    "\U0000F008", // 'chancerain': 17,
-    "\U0000F01B", // 'chanceflurries': 18,
-    "\U0000F07B", // 'nt_unknown': 19,
-    "\U0000F02E", // 'nt_clear': 20,
-    "\U0000F02E", // 'nt_sunny': 21,
-    "\U0000F083", // 'nt_partlycloudy': 22,
-    "\U0000F086", // 'nt_mostlycloudy': 23,
-    "\U0000F081", // 'nt_mostlysunny': 24,
-    "\U0000F086", // 'nt_partlysunny': 25,
-    "\U0000F013", // 'nt_cloudy': 26,
-    "\U0000F019", // 'nt_rain': 27,
-    "\U0000F01B", // 'nt_snow': 28,
-    "\U0000F01D", // 'nt_tstorms': 29,
-    "\U0000F0b5", // 'nt_sleat': 30,
-    "\U0000F038", // 'nt_flurries': 31,
-    "\U0000F04A", // 'nt_hazy': 32,
-    "\U0000F01D", // 'nt_chancetstorms': 33,
-    "\U0000F038", // 'nt_chancesnow': 34,
-    "\U0000F0B3", // 'nt_chancesleat': 35,
-    "\U0000F036", // 'nt_chancerain': 36,
-    "\U0000F038", // 'nt_chanceflurries': 37,
-    "\U0000F003", // 'fog': 38,
-    "\U0000F04A", // 'nt_fog': 39,
-    "\U0000F050", // 'strong wind': 40,
-    "\U0000F015", // 'hail': 41,
-    "\U0000F056", // 'tornado': 42,
-};
+/////////////////////////////////////////
+//// Weather and sun times from the phone
+/////////////////////////////////////////
+// Kept in persistent storage under their own keys (not in the settings), so the face shows the last
+// weather straight away when it opens, and a settings reset doesn't lose them.
+#define WEATHER_CACHE_KEY 100
+#define WEATHER_TIME_KEY  101
+// Weather older than this isn't shown (the phone has been out of reach for a long time)
+#define WEATHER_MAX_AGE_SEC (12 * 60 * 60)
+// With weather off, only sunrise/sunset/moon are needed: they change slowly
+#define SUNCALC_UPDATE_MINUTES 180
+// After asking, wait at least this long before asking again (no reply: no phone, no GPS...)
+#define WEATHER_RETRY_SEC (10 * 60)
+// Ask this long after Bluetooth comes back (the phone's JavaScript isn't ready straight away)
+#define RECONNECT_REQUEST_MS 3000
+// Shake to refresh: two shakes within 2 s (one flick of the wrist can register twice, so taps
+// closer than 0.4 s count as one), at most once a minute so arm movement can't keep asking
+#define WEATHER_DOUBLE_SHAKE_WINDOW_MS 2000
+#define WEATHER_DOUBLE_SHAKE_MIN_GAP_MS 400
+#define WEATHER_MANUAL_REFRESH_COOLDOWN_SEC 60
+// The refresh icon shows for at least this long, and gives up if no reply comes
+#define WEATHER_REFRESH_MIN_DISPLAY_MS 1000
+#define WEATHER_REFRESH_TIMEOUT_MS 30000
+// At launch the watch asks after this long (the phone's JavaScript starts with the face)
+#define LAUNCH_REQUEST_MS 3000
+// The accelerometer ignores the watch's own buzz for this long
+#define VIBE_SHAKE_IGNORE_MS 1000
 
-static char* wind_direction[] = {
-    "\U0000F044",//'North': 0,
-    "\U0000F043", //'NNE': 1,
-     "\U0000F043",//'NE': 2,
-     "\U0000F043",//'ENE': 3,
-     "\U0000F048",//'East': 4,
-     "\U0000F087",//'ESE': 5,
-     "\U0000F087",//'SE': 6,
-     "\U0000F087",//'SSE': 7,
-     "\U0000F058",//'South': 8,
-     "\U0000F057",//'SSW': 9,
-     "\U0000F057",//'SW': 10,
-     "\U0000F057",//'WSW': 11,
-     "\U0000F04D",//'West': 12,
-     "\U0000F088",//'WNW': 13,
-     "\U0000F088",//'NW': 14,
-     "\U0000F088",//'NNW': 15,
-     "\U0000F04B", //'Variable': 16
-};
+// Bluetooth: drops shorter than this don't count as an outage (no reconnect buzz)
+#define TETHER_MIN_GAP_SEC 10
+#define TETHER_DROP_KEY 102            // when the phone went away (0: it's here)
 
-static char* moon_phase[] ={
-  "\U0000F095",//'wi-moon-new':0,
-  "\U0000F096",//'wi-moon-waxing-crescent-1',1,
-  "\U0000F097",//'wi-moon-waxing-crescent-2',2,
-  "\U0000F098",//'wi-moon-waxing-crescent-3',3,
-  "\U0000F099",//'wi-moon-waxing-crescent-4',4,
-  "\U0000F09A",//'wi-moon-waxing-crescent-5',5,
-  "\U0000F09B",//'wi-moon-waxing-crescent-6',6,
-  "\U0000F09C",//'wi-moon-first-quarter',7,
-  "\U0000F09D",//'wi-moon-waxing-gibbous-1',8,
-  "\U0000F09E",//'wi-moon-waxing-gibbous-2',9,
-  "\U0000F09F",//'wi-moon-waxing-gibbous-3',10,
-  "\U0000F0A0",//'wi-moon-waxing-gibbous-4',11,
-  "\U0000F0A1",//'wi-moon-waxing-gibbous-5',12,
-  "\U0000F0A2",//'wi-moon-waxing-gibbous-6',13,
-  "\U0000F0A3",//'wi-moon-full',14,
-  "\U0000F0A4",//'wi-moon-waning-gibbous-1',15,
-  "\U0000F0A5",//'wi-moon-waning-gibbous-2',16,
-  "\U0000F0A6",//'wi-moon-waning-gibbous-3',17,
-  "\U0000F0A7",//'wi-moon-waning-gibbous-4',18,
-  "\U0000F0A8",//'wi-moon-waning-gibbous-5',19,
-  "\U0000F0A9",//'wi-moon-waning-gibbous-6',20,
-  "\U0000F0AA",//'wi-moon-third-quarter',21,
-  "\U0000F0AB",//'wi-moon-waning-crescent-1',22,
-  "\U0000F0AC",//'wi-moon-waning-crescent-2',23,
-  "\U0000F0AD",//'wi-moon-waning-crescent-3',24,
-  "\U0000F0AE",//'wi-moon-waning-crescent-4',25,
-  "\U0000F0AF",//'wi-moon-waning-crescent-5',26,
-  "\U0000F0B0",//'wi-moon-waning-crescent-6',27,
-  "\U0000F095",//'wi-moon-new',28,
-};
+// The night theme's times until the phone sends today's sunrise and sunset (a new install, or no
+// location: GPS refused and no place set). Only for the colours: these are never shown as times.
+#define NIGHT_FALLBACK_SUNRISE 700
+#define NIGHT_FALLBACK_SUNSET  2200
+
+typedef struct __attribute__((__packed__)) WeatherCache {
+  char temp[8], temp_hi[8], temp_low[8], wind[6], wind_ave[6];
+  uint8_t icon, icon_fore, wind_dir, wind_dir_ave;
+  bool has_weather;                     // the fields above have been received
+  int16_t sunrise_hhmm, sunset_hhmm;    // e.g. 636 and 1712, location time
+  char sunrise24[8], sunset24[8], sunrise12[8], sunset12[8];
+  uint8_t moon;
+  bool has_sun;                         // sunrise/sunset/moon have been received
+  int32_t weather_at;                   // when the weather fields arrived (sun times alone don't count)
+} WeatherCache;
+
+static WeatherCache s_weather;
+static time_t s_weather_time = 0;       // when weather or sun times last arrived (the next request is due from here)
+static time_t s_request_time = 0;       // when the watch last asked for it
+static AppTimer *s_reconnect_timer = NULL;
+static AppTimer *s_launch_timer = NULL;
+static AppTimer *s_refresh_min_timer = NULL;      // the refresh icon's minimum time
+static AppTimer *s_refresh_timeout_timer = NULL;  // no reply: stop showing it
+static AppTimer *s_vibe_shake_timer = NULL;
+static bool s_refresh_min_showing = false, s_awaiting_reply = false;
+static bool s_accel_subscribed = false;
+static int64_t s_last_shake_ms = 0;
+static time_t s_last_manual_request = 0;
+static bool IsNightNow = false;
+
 //////Init Configuration///
 //Init Clay
 ClaySettings settings;
 // Initialize the default settings
 static void prv_default_settings(){
-  //settings.Back1Color = GColorBlack;
-  settings.FrameColor = GColorCobaltBlue;
-  settings.FrameColor1 = GColorCobaltBlue;
-  settings.FrameColor2 = GColorCobaltBlue;
-  settings.SideColor1 = GColorCobaltBlue;
-  settings.SideColor2 = GColorCobaltBlue;
-  settings.Text1Color = GColorWhite;
-  settings.Text2Color = GColorWhite;
-  settings.Text3Color = GColorWhite;
-  settings.Text4Color = GColorWhite;
-  settings.Text5Color = GColorWhite;
-  settings.Text6Color = GColorWhite;
-  settings.HourColor = GColorWhite;
-  settings.MinColor = GColorWhite;
-  settings.HourColorN = GColorBlack;
-  settings.MinColorN = GColorBlack;
-  //settings.Back1ColorN = GColorWhite;
-  settings.FrameColorN = GColorWhite;
+  // The default themes (themes.js: Cream & Sky, Night Red; Black, White), for the first seconds
+  // of a new install: the phone sends the themes' current colours when it starts, so these don't
+  // need updating when themes.js changes
+#ifdef PBL_COLOR
+  // Cream & Sky by day, Night Red at night (themes.js)
+  settings.FrameColor = GColorFromHEX(0x000000);
+  settings.FrameColor2 = GColorFromHEX(0x000000);
+  settings.SideColor1 = GColorFromHEX(0x000000);
+  settings.SideColor2 = GColorFromHEX(0x000000);
+  settings.HourColor = GColorFromHEX(0xFFFFAA);
+  settings.MinColor = GColorFromHEX(0x00AAFF);
+  settings.Text4Color = GColorFromHEX(0xFF0000);
+  settings.Text3Color = GColorFromHEX(0xFFFFFF);
+  settings.Text6Color = GColorFromHEX(0xFFFFFF);
+  settings.Text1Color = GColorFromHEX(0xFFFFFF);
+  settings.Text5Color = GColorFromHEX(0xFFFF55);
+  settings.Text2Color = GColorFromHEX(0xFFFFAA);
+  settings.FrameColorN = GColorFromHEX(0x000000);
+  settings.FrameColor2N = GColorFromHEX(0x000000);
+  settings.SideColor1N = GColorFromHEX(0x000000);
+  settings.SideColor2N = GColorFromHEX(0x000000);
+  settings.HourColorN = GColorFromHEX(0xFF0000);
+  settings.MinColorN = GColorFromHEX(0xFF0000);
+  settings.Text4ColorN = GColorFromHEX(0xFF5555);
+  settings.Text3ColorN = GColorFromHEX(0xFF5555);
+  settings.Text6ColorN = GColorFromHEX(0xFF5555);
+  settings.Text1ColorN = GColorFromHEX(0xFF5555);
+  settings.Text5ColorN = GColorFromHEX(0xAA0000);
+  settings.Text2ColorN = GColorFromHEX(0xAA0000);
+#else
+  // Black by day, White at night (themes.js)
+  settings.FrameColor = GColorFromHEX(0x000000);
+  settings.FrameColor2 = GColorFromHEX(0x000000);
+  settings.SideColor1 = GColorFromHEX(0x000000);
+  settings.SideColor2 = GColorFromHEX(0x000000);
+  settings.HourColor = GColorFromHEX(0xFFFFFF);
+  settings.MinColor = GColorFromHEX(0xFFFFFF);
+  settings.Text4Color = GColorFromHEX(0xFFFFFF);
+  settings.Text3Color = GColorFromHEX(0xFFFFFF);
+  settings.Text6Color = GColorFromHEX(0xFFFFFF);
+  settings.Text1Color = GColorFromHEX(0xFFFFFF);
+  settings.Text5Color = GColorFromHEX(0xFFFFFF);
+  settings.Text2Color = GColorFromHEX(0xFFFFFF);
+  settings.FrameColorN = GColorFromHEX(0xFFFFFF);
+  settings.FrameColor2N = GColorFromHEX(0xFFFFFF);
+  settings.SideColor1N = GColorFromHEX(0xFFFFFF);
+  settings.SideColor2N = GColorFromHEX(0xFFFFFF);
+  settings.HourColorN = GColorFromHEX(0x000000);
+  settings.MinColorN = GColorFromHEX(0x000000);
+  settings.Text4ColorN = GColorFromHEX(0x000000);
+  settings.Text3ColorN = GColorFromHEX(0x000000);
+  settings.Text6ColorN = GColorFromHEX(0x000000);
+  settings.Text1ColorN = GColorFromHEX(0x000000);
+  settings.Text5ColorN = GColorFromHEX(0x000000);
+  settings.Text2ColorN = GColorFromHEX(0x000000);
+#endif
+
+  settings.FrameColor1 = PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorBlack);   // (not drawn)
   settings.FrameColor1N = GColorWhite;
-  settings.FrameColor2N = GColorWhite;
-  settings.SideColor1N = GColorWhite;
-  settings.SideColor2N = GColorWhite;
-  settings.Text1ColorN = GColorBlack;
-  settings.Text2ColorN = GColorBlack;
-  settings.Text3ColorN = GColorBlack;
-  settings.Text4ColorN = GColorBlack;
-  settings.Text5ColorN = GColorBlack;
-  settings.Text6ColorN = GColorBlack;
   settings.WeatherUnit = 0;
   settings.WindUnit = 0;
   settings.UpSlider = 30;
-  settings.NightTheme = true;
+  settings.NightTheme = false;    // (off, as on the settings page)
   settings.HealthOff = true;
   settings.AddZero12h = false;
   settings.RemoveZero24h = false;
+  settings.UseWeather = true;
+  snprintf(settings.VibeMode, sizeof(settings.VibeMode), "%s", "0");
+  settings.ShowBTQTIcons = true;
+  settings.RefreshWeatherOnLaunch = false;
+  settings.ShakeToRefreshWeather = true;
+  settings.ReconnectBuzz = true;
 }
-int HourSunrise=700;
-int HourSunset=2200;
-int moonphase=0;
-bool BTOn=true;
-bool GPSOn=true;
-bool IsNightNow=false;
-
 //////End Configuration///
 ///////////////////////////
 
-
-
 static GColor ColorSelect(GColor ColorDay, GColor ColorNight){
-  if (settings.NightTheme && IsNightNow && GPSOn ){
+  // Between sunset and sunrise: the phone's times once they've come, 7:00 and 22:00 until then
+  if (settings.NightTheme && IsNightNow){
     return ColorNight;
   }
   else{
     return ColorDay;
   }
 }
-// Callback for js request
-void request_watchjs(){
-  //Starting loop at 0
-  s_loop = 0;
-  // Begin dictionary
-  DictionaryIterator * iter;
-  app_message_outbox_begin( & iter);
-  // Add a key-value pair
-  dict_write_uint8(iter, 0, 0);
-  // Send the message!
-  app_message_outbox_send();
+
+// Night is before sunrise or after sunset, by the watch's clock
+static void prv_update_night(){
+  int nowthehouris = s_hours * 100 + s_minutes;
+  IsNightNow = !(s_weather.sunrise_hhmm <= nowthehouris && nowthehouris <= s_weather.sunset_hhmm);
 }
 
+static bool prv_weather_shown(){
+  return settings.UseWeather && s_weather.has_weather &&
+         time(NULL) - (time_t)s_weather.weather_at < WEATHER_MAX_AGE_SEC;
+}
+
+static void prv_mark_all_dirty(){
+  layer_mark_dirty(s_canvas_to_be_rotated);
+  layer_mark_dirty(s_canvas);
+  layer_mark_dirty(s_canvas_sunset_icon);
+  layer_mark_dirty(s_canvas_bt_icon);
+  layer_mark_dirty(s_canvas_qt_icon);
+  layer_mark_dirty(hour_area_layer);
+  layer_mark_dirty(minute_area_layer);
+}
+
+// Asks the phone for weather (and sunrise/sunset/moon). messages_request skips it if the outbox is
+// busy or not open yet, rather than writing through a stray pointer.
+static void prv_refresh_min_done(void *data){
+  s_refresh_min_timer = NULL;
+  s_refresh_min_showing = false;
+  layer_mark_dirty(s_canvas_to_be_rotated);
+}
+
+static void prv_refresh_timeout(void *data){
+  s_refresh_timeout_timer = NULL;
+  s_awaiting_reply = false;
+  layer_mark_dirty(s_canvas_to_be_rotated);
+}
+
+// The refresh icon shows (in place of the weather icon) from a request until the reply, for at
+// least WEATHER_REFRESH_MIN_DISPLAY_MS, and never longer than WEATHER_REFRESH_TIMEOUT_MS
+static bool prv_refreshing(){
+  return settings.UseWeather && (s_refresh_min_showing || s_awaiting_reply);
+}
+
+static void request_watchjs(){
+  if (messages_request(0, 0)) {
+    s_request_time = time(NULL);
+    s_awaiting_reply = true;
+    s_refresh_min_showing = true;
+    if (s_refresh_min_timer) app_timer_cancel(s_refresh_min_timer);
+    s_refresh_min_timer = app_timer_register(WEATHER_REFRESH_MIN_DISPLAY_MS, prv_refresh_min_done, NULL);
+    if (s_refresh_timeout_timer) app_timer_cancel(s_refresh_timeout_timer);
+    s_refresh_timeout_timer = app_timer_register(WEATHER_REFRESH_TIMEOUT_MS, prv_refresh_timeout, NULL);
+    layer_mark_dirty(s_canvas_to_be_rotated);
+  }
+}
+
+// On the minute: ask when the last weather is older than the update frequency (weather off: every
+// few hours, for sunrise/sunset), and not again within a few minutes of an unanswered request.
+// 30 s of slack, so the reply arriving a few seconds after the minute doesn't push every update a minute later.
+static void prv_request_if_due(){
+  time_t now = time(NULL);
+  int minutes = settings.UseWeather ? settings.UpSlider : SUNCALC_UPDATE_MINUTES;
+  if (minutes < 15) minutes = 15;
+  bool due = (now - s_weather_time) >= (minutes * 60 - 30);
+  bool asked_recently = (now - s_request_time) < WEATHER_RETRY_SEC;
+  if (due && !asked_recently) {
+    APP_LOG(APP_LOG_LEVEL_DEBUG, "Weather due, asking the phone");
+    request_watchjs();
+  }
+}
+
+static void prv_reconnect_request(void *data){
+  s_reconnect_timer = NULL;
+  request_watchjs();
+}
+
+// At launch: always with "Refresh weather on relaunch", otherwise only if it's due
+static void prv_launch_request(void *data){
+  s_launch_timer = NULL;
+  if (settings.UseWeather && settings.RefreshWeatherOnLaunch) {
+    request_watchjs();
+  } else {
+    prv_request_if_due();
+  }
+}
+
+//// Shake to refresh the weather
+static void accel_tap_handler(AccelAxisType axis, int32_t direction){
+  if (!(settings.UseWeather && settings.ShakeToRefreshWeather)) {
+    return;
+  }
+  time_t sec;
+  uint16_t ms;
+  time_ms(&sec, &ms);
+  int64_t now_ms = (int64_t)sec * 1000 + ms;
+  int64_t gap = now_ms - s_last_shake_ms;
+  if (s_last_shake_ms != 0 && gap < WEATHER_DOUBLE_SHAKE_MIN_GAP_MS) {
+    return;                        // the same shake registering twice
+  }
+  if (s_last_shake_ms == 0 || gap > WEATHER_DOUBLE_SHAKE_WINDOW_MS) {
+    s_last_shake_ms = now_ms;      // a first shake: wait for the second
+    return;
+  }
+  s_last_shake_ms = 0;             // the second shake
+  if (s_last_manual_request == 0 || sec - s_last_manual_request >= WEATHER_MANUAL_REFRESH_COOLDOWN_SEC) {
+    s_last_manual_request = sec;
+    request_watchjs();
+  }
+}
+
+// The accelerometer only while shake to refresh is on (it costs battery)
+static void prv_update_accel_subscription(){
+  bool need = settings.UseWeather && settings.ShakeToRefreshWeather;
+  if (need && !s_accel_subscribed) {
+    accel_tap_service_subscribe(accel_tap_handler);
+  } else if (!need && s_accel_subscribed) {
+    accel_tap_service_unsubscribe();
+  }
+  s_accel_subscribed = need;
+}
+
+static void prv_vibe_shake_timer_callback(void *data){
+  s_vibe_shake_timer = NULL;
+  prv_update_accel_subscription();
+}
+
+// A buzz, with the accelerometer off for a second so the buzz isn't read as a shake
+static void prv_vibe_ignoring_shake(bool short_pulse){
+  if (s_accel_subscribed) {
+    accel_tap_service_unsubscribe();
+    s_accel_subscribed = false;
+  }
+  if (short_pulse) { vibes_short_pulse(); } else { vibes_double_pulse(); }
+  if (s_vibe_shake_timer) app_timer_cancel(s_vibe_shake_timer);
+  s_vibe_shake_timer = app_timer_register(VIBE_SHAKE_IGNORE_MS, prv_vibe_shake_timer_callback, NULL);
+}
+
+// Buzz now? "0" respects Quiet Time, "1" always, "2" never
+static bool prv_vibe_allowed(){
+  if (strcmp(settings.VibeMode, "2") == 0) return false;
+  if (strcmp(settings.VibeMode, "1") == 0) return true;
+  return !quiet_time_is_active();
+}
 
 ///BT Connection
-static void bluetooth_callback(bool connected){
-  BTOn = connected;
-
+// Remembers when the phone went away; on its return, true if it was gone for a real outage
+// (at least TETHER_MIN_GAP_SEC: a blip doesn't count)
+static bool prv_tether_changed(bool connected){
+  time_t now = time(NULL);
+  time_t dropped = persist_exists(TETHER_DROP_KEY) ? (time_t)persist_read_int(TETHER_DROP_KEY) : 0;
+  if (!connected) {
+    if (dropped == 0) persist_write_int(TETHER_DROP_KEY, (int32_t)now);   // keep the first drop
+    return false;
+  }
+  if (dropped == 0) return false;
+  persist_write_int(TETHER_DROP_KEY, 0);
+  return now - dropped >= TETHER_MIN_GAP_SEC;
 }
 
 static void bluetooth_vibe_icon (bool connected) {
+  layer_set_hidden(s_canvas_bt_icon, !settings.ShowBTQTIcons || connected);
+  bool outage_over = prv_tether_changed(connected);
 
-  layer_set_hidden(s_canvas_bt_icon, connected);
-//  layer_set_hidden(s_canvas_sunset_icon, !connected);
-
-  if(!connected && !quiet_time_is_active()) {
-    // Issue a vibrating alert
-    vibes_double_pulse();
+  if (!connected && prv_vibe_allowed()) {
+    // Disconnected: a double pulse (a short one on the Pebble 2s)
+#if defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
+    prv_vibe_ignoring_shake(true);
+#else
+    prv_vibe_ignoring_shake(false);
+#endif
+  }
+  if (outage_over && settings.ReconnectBuzz && prv_vibe_allowed()) {
+    prv_vibe_ignoring_shake(true);   // back after a real outage: a short pulse ("Buzz when the phone reconnects")
+  }
+  if (connected) {
+    // Back in touch: ask for weather once the phone's side is ready
+    if (s_reconnect_timer) app_timer_cancel(s_reconnect_timer);
+    s_reconnect_timer = app_timer_register(RECONNECT_REQUEST_MS, prv_reconnect_request, NULL);
   }
 }
 
+// The quiet time icon shows while Quiet Time is on (checked every minute)
 static void quiet_time_icon () {
-  if(!quiet_time_is_active()) {
-  layer_set_hidden(s_canvas_qt_icon,true);
-  }
-
-
-}
-
-static void onreconnection(bool before, bool now){
-  if (!before && now){
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "BT reconnected, requesting weather at %d", s_minutes);
-    request_watchjs();
-  }
+  layer_set_hidden(s_canvas_qt_icon, !settings.ShowBTQTIcons || !quiet_time_is_active());
 }
 
 
@@ -292,31 +501,22 @@ static void display_step_count() {
   int thousands = s_step_count / 1000;
   int hundreds = (s_step_count % 1000)/100;
   int hundreds2 = (s_step_count % 1000);
-  static char s_emoji[5];
+  (void)hundreds;   // (round watches show the full count)
 
-  if(s_step_count >= s_step_average) {
-    text_layer_set_text_color(s_step_layer, ColorSelect(settings.Text4Color, settings.Text4ColorN));
-    snprintf(s_emoji, sizeof(s_emoji), "\U0001F600");
-  } else {
-    text_layer_set_text_color(s_step_layer, ColorSelect(settings.Text4Color, settings.Text4ColorN));
-    snprintf(s_emoji, sizeof(s_emoji), "\U0001F61E");
-  }
+  text_layer_set_text_color(s_step_layer, ColorSelect(settings.Text4Color, settings.Text4ColorN));
 
   if(thousands > 0) {
     PBL_IF_ROUND_ELSE(
       snprintf(s_current_steps_buffer,sizeof(s_current_steps_buffer),
               "%d,%03d",thousands,hundreds2),
       snprintf(s_current_steps_buffer, sizeof(s_current_steps_buffer),
-      "%d.%d%s", thousands, hundreds, "k"/*s_emoji*/));
+      "%d.%d%s", thousands, hundreds, "k"));
   } else {
     snprintf(s_current_steps_buffer, sizeof(s_current_steps_buffer),
-      "%d"/* %s"*/, hundreds2/*, s_emoji*/);
+      "%d", hundreds2);
   }
   text_layer_set_text(s_step_layer, s_current_steps_buffer);
- //  text_layer_set_text(s_step_layer, "25.4k");
 }
-
-
 
 static void health_handler(HealthEventType event, void *context) {
   if(event == HealthEventSignificantUpdate) {
@@ -327,81 +527,32 @@ static void health_handler(HealthEventType event, void *context) {
     get_step_count();
     get_step_average();
     display_step_count();
-
   }
 }
 
-void update_hour_area_layer(Layer *l, GContext* ctx7) {
-  // check layer bounds
-  GRect bounds = layer_get_unobstructed_bounds(l);
-
-  #ifdef PBL_ROUND
- //   bounds = GRect(0, ROUND_VERTICAL_PADDING, bounds.size.w, bounds.size.h - ROUND_VERTICAL_PADDING * 2);
-     bounds = GRect(0, 0,180, 80);
-  #else
-     bounds = GRect(0,0,144,74);
-  #endif
-
-  // initialize FCTX, the fancy 3rd party drawing library that all the cool kids use
+// The big digits, drawn with fctx so they can be any size
+static void prv_draw_digits(GContext *ctx, const char *text, GColor color, int16_t x, int16_t y){
   FContext fctx;
-
-  fctx_init_context(&fctx, ctx7);
+  fctx_init_context(&fctx, ctx);
   fctx_set_color_bias(&fctx, 0);
-  fctx_set_fill_color(&fctx, ColorSelect(settings.HourColor, settings.HourColorN));
-
-
-  // calculate font size
- // int font_size = 4 * bounds.size.h / 7;
-  //int font_size = bounds.size.h/2.5; //opensans
- // int font_size = bounds.size.h * 1.2 ; //steelfish
-#ifdef PBL_ROUND
-  int font_size = bounds.size.h * 1.21;
- #else
-  int font_size = bounds.size.h * 1.3;
-  #endif
-  // steelfish metrics
-//  int v_padding = bounds.size.h / 16;
-//  int h_padding = bounds.size.w / 16;
-  int h_adjust = 0;
-  int v_adjust = 0;
-
-
-    #ifdef PBL_COLOR
-      fctx_enable_aa(true);
-    #endif
-
-
-  // if it's a round watch, EVERYTHING CHANGES
-  #ifdef PBL_ROUND
-//    v_adjust = ROUND_VERTICAL_PADDING;
-    v_adjust = 0;
-
-  #else
-    // for rectangular watches, adjust X position based on sidebar position
-  //    h_adjust -= ACTION_BAR_WIDTH / 2 + 1;
-   h_adjust = 0;
+  fctx_set_fill_color(&fctx, color);
+  #ifdef PBL_COLOR
+    fctx_enable_aa(true);
   #endif
 
   FPoint time_pos;
   fctx_begin_fill(&fctx);
-  fctx_set_text_em_height(&fctx, time_font, font_size);
-//  fctx_set_text_em_height(&fctx, minutes_font, font_size);
+  fctx_set_text_em_height(&fctx, time_font, config.time_size);
+  time_pos.x = INT_TO_FIXED(x);
+  time_pos.y = INT_TO_FIXED(y);
+  fctx_set_offset(&fctx, time_pos);
+  fctx_draw_string(&fctx, text, time_font, GTextAlignmentCenter, FTextAnchorMiddle);
+  fctx_end_fill(&fctx);
 
-/*  int hourdraw;
-  char hournow[8];
-  if (clock_is_24h_style()){
-    hourdraw=s_hours;
-    snprintf(hournow,sizeof(hournow),"%02d",hourdraw);
-    }
-  else {
-    if (s_hours==0 || s_hours==12){
-      hourdraw=12;
-    }
-    else hourdraw=s_hours%12;
-  snprintf(hournow, sizeof(hournow), "%d", hourdraw);
- // hourdraw = hourdraw1+(('0'==hourdraw1[0])?1:0));
-}*/
+  fctx_deinit_context(&fctx);
+}
 
+void update_hour_area_layer(Layer *l, GContext* ctx7) {
   time_t temp = time(NULL);
   struct tm *time_now = localtime(&temp);
 
@@ -416,351 +567,71 @@ void update_hour_area_layer(Layer *l, GContext* ctx7) {
     strftime(hourdraw, sizeof(hourdraw),"%l",time_now);
   }
 
-  //time_pos2.y = INT_TO_FIXED(bounds.size.h - v_padding2 + v_adjust2);
- // fctx_set_offset(&fctx1, time_pos2);
- // fctx_draw_string(&fctx1, minnow, time_font, GTextAlignmentCenter, FTextAnchorBaseline);
- // fctx_end_fill(&fctx1);
-
-  // draw hours
-
-//  time_pos.y = INT_TO_FIXED(v_padding + v_adjust);
-//  time_pos.x = INT_TO_FIXED(bounds.size.w / 2);
- // time_pos.x = INT_TO_FIXED(bounds.size.w / 4 + h_adjust);
- //   time_pos.x = INT_TO_FIXED(bounds.size.w / 4 + h_adjust); //this one works when center justified
-  time_pos.x = INT_TO_FIXED(PBL_IF_ROUND_ELSE(90, 72) + h_adjust);
-  time_pos.y = INT_TO_FIXED(PBL_IF_ROUND_ELSE(46, 40)  + v_adjust);
-//  fctx_set_pivot(&fctx, time_pos);
-  fctx_set_offset(&fctx, time_pos);
-  fctx_draw_string(&fctx, hourdraw, time_font, GTextAlignmentCenter, FTextAnchorMiddle);
-  fctx_end_fill(&fctx);
-
-  fctx_deinit_context(&fctx);
+  prv_draw_digits(ctx7, hourdraw, ColorSelect(settings.HourColor, settings.HourColorN), config.hour_x, config.hour_y);
 }
 
 void update_minute_area_layer(Layer *a, GContext* ctx8) {
-  // check layer bounds
- GRect bounds = layer_get_unobstructed_bounds(a);
-
-  #ifdef PBL_ROUND
- //   bounds = GRect(0, ROUND_VERTICAL_PADDING, bounds.size.w, bounds.size.h - ROUND_VERTICAL_PADDING * 2);
-     bounds = GRect(0, 90+10, 180, 90-10);
-  #else
-     bounds = GRect(0,84+10,144,84-10);
-  #endif
-  // initialize FCTX, the fancy 3rd party drawing library that all the cool kids use
-  FContext fctx1;
-
-  fctx_init_context(&fctx1, ctx8);
-  fctx_set_color_bias(&fctx1, 0);
-  fctx_set_fill_color(&fctx1, ColorSelect(settings.MinColor, settings.MinColorN));
-
-
-  // calculate font size
- // int font_size = 4 * bounds.size.h / 7;
-//  int font_size2 = bounds.size.h/2.5; //opensans
-#ifdef PBL_ROUND
-  int font_size2 = bounds.size.h * 1.21;
- #else
-  int font_size2 = bounds.size.h * 1.3;
-  #endif
-  // avenir + avenir bold metrics
-//  int v_padding2 = bounds.size.h / 16;
-  int h_adjust2 = 0;
-  int v_adjust2 = 0;
-
-
-    #ifdef PBL_COLOR
-      fctx_enable_aa(true);
-    #endif
-
-
-  // if it's a round watch, EVERYTHING CHANGES
-  #ifdef PBL_ROUND
- //   v_adjust2 = ROUND_VERTICAL_PADDING;
-     v_adjust2 = 0;
-
-  #else
-    // for rectangular watches, adjust X position based on sidebar position
- //     h_adjust2 -= ACTION_BAR_WIDTH / 2 + 1;
-     h_adjust2 = 0;
-  #endif
-
-  FPoint time_pos2;
-  fctx_begin_fill(&fctx1);
-  fctx_set_text_em_height(&fctx1, time_font, font_size2);
-//  fctx_set_text_em_height(&fctx, minutes_font, font_size);
-
-  /*int mindraw;
-  mindraw = s_minutes;
-  char minnow[8];
-  snprintf(minnow, sizeof(minnow), "%02d", mindraw);*/
-
   time_t temp = time(NULL);
   struct tm *time_now = localtime(&temp);
 
   char mindraw[8];
   strftime(mindraw, sizeof(mindraw),"%M",time_now);
 
-
-  //draw minutes
- // time_pos2.x = INT_TO_FIXED(bounds.size.w / 2 + h_adjust2);
-  //time_pos2.y = INT_TO_FIXED(bounds.size.h - v_padding2 + v_adjust2);
-//  time_pos2.x = INT_TO_FIXED(PBL_IF_ROUND_ELSE(bounds.size.w, bounds.size.w) + h_adjust2);
-//  time_pos2.y = INT_TO_FIXED(bounds.size.h  + v_adjust2);
-  time_pos2.x = INT_TO_FIXED(PBL_IF_ROUND_ELSE(90, 72) + h_adjust2);
-  time_pos2.y = INT_TO_FIXED(PBL_IF_ROUND_ELSE(131, 125)  + v_adjust2);
-
-  fctx_set_offset(&fctx1, time_pos2);
-//  fctx_draw_string(&fctx1, minnow, time_font, GTextAlignmentCenter, FTextAnchorBaseline);
-  fctx_draw_string(&fctx1, mindraw, time_font, GTextAlignmentCenter, FTextAnchorMiddle);
-  fctx_end_fill(&fctx1);
-
-  fctx_deinit_context(&fctx1);
+  prv_draw_digits(ctx8, mindraw, ColorSelect(settings.MinColor, settings.MinColorN), config.min_x, config.min_y);
 }
 
-//Update main layer
-
+//Update main layer: the four bands and the weather column
 static void layer_update_proc_pre_rotate(Layer * layer1, GContext * ctx1){
-  // Create Rects
-  GRect bounds1 = layer_get_bounds(layer1);
-
-  GRect MediumBand =
-    PBL_IF_ROUND_ELSE(
-     GRect(56, 0, 68, bounds1.size.h/2),
- //       GRect(54, 8, 72, 72),
-      GRect(38, 0, 68, bounds1.size.h/2));
-
- /*  GRect MediumBand2 =
-    PBL_IF_ROUND_ELSE(
-     GRect(54, 81, 72, 18 ),
-      GRect(36, 75, 72, 18));*/
-
-  GRect MediumBand3 =
-    PBL_IF_ROUND_ELSE(
-     GRect(56, 90, 68, bounds1.size.h/2),
-      GRect(38, 84, 68, bounds1.size.h/2));
-
- GRect SideBand1 =
-    PBL_IF_ROUND_ELSE(
-     GRect(124, 0, 56, bounds1.size.h ),
-      GRect(106, 0, 38, bounds1.size.h));
-
- GRect SideBand2 =
-    PBL_IF_ROUND_ELSE(
-     GRect(0, 0, 56, bounds1.size.h ),
-      GRect(0, 0, 38, bounds1.size.h));
-
- GRect WindKtsNowRect =
-    (PBL_IF_ROUND_ELSE(
-   (GRect(122+28,2+47,38-10,20)),
-      (GRect(106,0,38,20))));
-
-  GRect WindDirNowRect =
-    (PBL_IF_ROUND_ELSE(
-   (GRect(122+28,20+47,38-10,20)),
-      (GRect(106,16,38,20))));
-
-  GRect TempRect =
-    (PBL_IF_ROUND_ELSE(
-   (GRect(122+0,34,38,20)),
-      (GRect(106,28,38,20))));
-
-  GRect IconNowRect =
-    (PBL_IF_ROUND_ELSE(
-       GRect(122+0, 56,38,40),
-          GRect(106, 50, 38,40)));
-
-    GRect CondRect =
-    (PBL_IF_ROUND_ELSE(
-      (GRect(122+0,78,38,20)),
-      (GRect(106,72,38,20))));
-
-
-   GRect IconForeRect =
-    (PBL_IF_ROUND_ELSE(
-    GRect (122+0, 100,38,40),
-    GRect(106, 94, 38,40)));
-
-  GRect TempLowRect =
-    (PBL_IF_ROUND_ELSE(
-  (GRect(122+0,122,38,20)),
-    (GRect(106,116,38,20))));
-
-
-  GRect WindDirAveRect =
-    (PBL_IF_ROUND_ELSE(
-   (GRect(122+28,142-49,38-10,20)),
-      (GRect(106,134,38,20))));
-
-  GRect WindKtsAveRect =
-    (PBL_IF_ROUND_ELSE(
-   (GRect(122+28,158-49,38-10,20)),
-      (GRect(106,148,38,20))));
-
-      // (GRect(2,90-9,64,20)),
-   //   (GRect(0, 84-8, 64, 20))));
-
-
-
-
-
-   /*GRect WindRect =
-    (PBL_IF_ROUND_ELSE(
-      (GRect(36,90-8,32,20)),
-      (GRect(34, 84-7, 32, 20))));*/
-
-  //onreconnection(BTOn, connection_service_peek_pebble_app_connection());
- // bluetooth_callback(connection_service_peek_pebble_app_connection());
-
-  char TempToDraw[20];
-  char CondToDraw[20];
-  char TempLowToDraw[20];
-    char IconNowToDraw[20];
-  char IconForeToDraw[20];
-
-    char WindDirNowToDraw[20];
-    char WindKtsNowToDraw[20];
-    char WindDirAveToDraw[20];
-    char WindKtsAveToDraw[20];
-  //char WindToDraw[20];
-
-  /*if (!BTOn){
-    snprintf(TempToDraw, sizeof(TempToDraw), " ");
-  //  snprintf(WindToDraw, sizeof(WindToDraw), " ");
-    snprintf(CondToDraw, sizeof(CondToDraw), " ");
-  }
-  else if (!GPSOn){
-    snprintf(TempToDraw, sizeof(TempToDraw), " ");
-   // snprintf(WindToDraw, sizeof(WindToDraw), " ");
-    snprintf(CondToDraw, sizeof(CondToDraw), " ");
-  }
-  else {*/
-    snprintf(TempToDraw, sizeof(TempToDraw), "%s",tempstring);
-    snprintf(CondToDraw, sizeof(CondToDraw), "%s",temphistring);
-    snprintf(TempLowToDraw,sizeof(TempLowToDraw),"%s",templowstring);
-    snprintf(IconNowToDraw, sizeof(IconNowToDraw),"%s",iconnowstring);
-    snprintf(IconForeToDraw,sizeof(IconForeToDraw),"%s",iconforestring);
-
-     snprintf(WindDirNowToDraw,sizeof(IconForeToDraw),"%s",windiconnowstring);
-     snprintf(WindKtsNowToDraw,sizeof(IconForeToDraw),"%s",windstring);
-     snprintf(WindDirAveToDraw,sizeof(IconForeToDraw),"%s",windiconavestring);
-     snprintf(WindKtsAveToDraw,sizeof(IconForeToDraw),"%s",windavestring);
-  //  snprintf(WindToDraw, sizeof(WindToDraw), "%s",windstring);
-  // }
-  //Build display
- // graphics_context_set_fill_color(ctx1, ColorSelect(settings.Back1Color, settings.Back1ColorN));
- // graphics_fill_rect(ctx1, bounds1, 0, GCornerNone);
   graphics_context_set_fill_color(ctx1, ColorSelect(settings.FrameColor, settings.FrameColorN));
-  graphics_fill_rect(ctx1, MediumBand,0,GCornersAll);
-//    graphics_context_set_fill_color(ctx1, ColorSelect(settings.FrameColor1, settings.FrameColor1N));
-//  graphics_fill_rect(ctx1, MediumBand2,2,GCornersAll);
-    graphics_context_set_fill_color(ctx1, ColorSelect(settings.FrameColor2, settings.FrameColor2N));
-  graphics_fill_rect(ctx1, MediumBand3,0,GCornersAll);
+  graphics_fill_rect(ctx1, config.HourBand, 0, GCornersAll);
+  graphics_context_set_fill_color(ctx1, ColorSelect(settings.FrameColor2, settings.FrameColor2N));
+  graphics_fill_rect(ctx1, config.MinuteBand, 0, GCornersAll);
 
   graphics_context_set_fill_color(ctx1, ColorSelect(settings.SideColor1, settings.SideColor1N));
-  graphics_fill_rect(ctx1, SideBand1,0,GCornersAll);
+  graphics_fill_rect(ctx1, config.RightBand, 0, GCornersAll);
   graphics_context_set_fill_color(ctx1, ColorSelect(settings.SideColor2, settings.SideColor2N));
-  graphics_fill_rect(ctx1, SideBand2,0,GCornersAll);
+  graphics_fill_rect(ctx1, config.LeftBand, 0, GCornersAll);
+
+  // Asking the phone for weather: the refresh icon where the weather icon goes
+  if (prv_refreshing()) {
+    graphics_context_set_text_color(ctx1, ColorSelect(settings.Text1Color, settings.Text1ColorN));
+    graphics_draw_text(ctx1, "\U0000F04C", FontWeatherIcons, config.IconNow, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  }
+
+  // Weather off, or none yet: the column stays empty
+  if (!prv_weather_shown()) {
+    return;
+  }
+
+  char IconNowToDraw[4], IconForeToDraw[4];
+  strncpy(IconNowToDraw, safe_weather_condition(s_weather.icon), sizeof(IconNowToDraw));
+  strncpy(IconForeToDraw, safe_weather_condition(s_weather.icon_fore), sizeof(IconForeToDraw));
 
   graphics_context_set_text_color(ctx1, ColorSelect(settings.Text1Color, settings.Text1ColorN));
-  graphics_draw_text(ctx1, TempToDraw, FontWeather, TempRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx1, CondToDraw, FontWeather, CondRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx1, TempLowToDraw, FontWeather, TempLowRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text (ctx1, IconNowToDraw,FontWeatherIcons,IconNowRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter),NULL);
-  graphics_draw_text(ctx1, IconForeToDraw,FontWeatherIcons,IconForeRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
+  graphics_draw_text(ctx1, s_weather.temp, FontWeather, config.Temp, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx1, s_weather.temp_hi, FontWeather, config.TempHi, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx1, s_weather.temp_low, FontWeather, config.TempLow, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  if (!prv_refreshing()) {
+    graphics_draw_text(ctx1, IconNowToDraw, FontWeatherIcons, config.IconNow, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  }
+  graphics_draw_text(ctx1, IconForeToDraw, FontWeatherIcons, config.IconFore, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
   graphics_context_set_text_color(ctx1, ColorSelect(settings.Text5Color, settings.Text5ColorN));
-  graphics_draw_text(ctx1, WindDirNowToDraw,FontWeatherIcons,WindDirNowRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx1, WindKtsNowToDraw,FontWind,WindKtsNowRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx1, WindDirAveToDraw,FontWeatherIcons,WindDirAveRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx1, WindKtsAveToDraw,FontWind,WindKtsAveRect,GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-
-
-
-//  graphics_context_set_text_color(ctx1,ColorSelect(settings.Text1Color, settings.Text1ColorN));
-
-
-
+  graphics_draw_text(ctx1, safe_wind_direction(s_weather.wind_dir), FontWeatherIcons, config.WindDirNow, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx1, s_weather.wind, FontWind, config.WindKtsNow, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx1, safe_wind_direction(s_weather.wind_dir_ave), FontWeatherIcons, config.WindDirAve, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx1, s_weather.wind_ave, FontWind, config.WindKtsAve, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
+// Is it between sunrise and sunset now? (sunset shows by day, sunrise by night)
+static bool prv_sun_is_up(){
+  int nowthehouris = s_hours * 100 + s_minutes;
+  return s_weather.sunrise_hhmm <= nowthehouris && nowthehouris <= s_weather.sunset_hhmm;
+}
 
-
+//The left column: day, date, battery, sunrise/sunset, moon
 static void layer_update_proc(Layer * layer, GContext * ctx){
-  // Create Rects
-  GRect bounds3 = layer_get_bounds(layer);
-
- /* GRect HourRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(0, (bounds3.size.h/2) - 56, (bounds3.size.w/2)-10, 90),
-      GRect(0-10, (bounds3.size.h/2) - 48, (bounds3.size.w/2), 90)));
-
-  GRect MinRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect((bounds3.size.w/2)+10, (bounds3.size.h/2)-56, (bounds3.size.w/2)-1, 90),
-      GRect((bounds3.size.w/2), (bounds3.size.h/2)-48, (bounds3.size.w/2), 90)));*/
-
-  //int offsetdate = PBL_IF_RECT_ELSE(12, 10);
- GRect DateRect =
-  //  (0, offsetdate, bounds3.size.w, bounds1.size.h/4);
-   (PBL_IF_ROUND_ELSE(
-      GRect(22, 26, 32, 40),
-      GRect(0, 0, 38, 16)));
-
-  GRect DateRect2 =
-    (PBL_IF_ROUND_ELSE(
-      GRect(22, 16+22, 32, 40),
-      GRect(0, 16, 38, 40)));
-
-
-  GRect SunsetRect =
-    (PBL_IF_ROUND_ELSE(
-     GRect(0,78+44,54,20),
-      GRect(0, 72, 38,20)));
-
-
-
- GRect MoonRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(28,139,28,20),
-      GRect(0,94, 38, 20)));
-
- /*GRect CitiRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(18, 142+8, bounds3.size.w/2-14-18,20),
-      GRect(0,bounds3.size.h-9, bounds3.size.w, 9)));*/
-
-
-  GRect BatteryRect =
-   (PBL_IF_ROUND_ELSE(
-//    GRect(0,142,54,20),
-      GRect(22,66,32,20),
-      GRect(0,152, 38, 20)));
-
-
-
-
-//Minutes and Hours
-/*  int mindraw;
-  mindraw = s_minutes;
-  char minnow[8];
-  snprintf(minnow, sizeof(minnow), "%02d", mindraw);
-
-  int hourdraw;
-  char hournow[8];
-  if (clock_is_24h_style()){
-    hourdraw=s_hours;
-    snprintf(hournow,sizeof(hournow),"%02d",hourdraw);
-    }
-  else {
-    if (s_hours==0 || s_hours==12){
-      hourdraw=12;
-    }
-    else hourdraw=s_hours%12;
-  snprintf(hournow, sizeof(hournow), "%d", hourdraw);
- // hourdraw = hourdraw1+(('0'==hourdraw1[0])?1:0));
-  }*/
-
-   //Date
+  //Date
   // Local language
   const char * sys_locale = i18n_get_system_locale();
   char datedraw[10];
@@ -768,190 +639,52 @@ static void layer_update_proc(Layer * layer, GContext * ctx){
   char datenow[10];
   snprintf(datenow, sizeof(datenow), "%s", datedraw);
 
-
-  int daydraw;
-  daydraw = s_day;
   char daynow[8];
-  snprintf(daynow, sizeof(daynow), "%02d", daydraw);
-
-
-  // Concatenate date
-  //strcat(/*datenow,*/ convertday);
-
+  snprintf(daynow, sizeof(daynow), "%02d", s_day);
 
   //Battery
   int battery_level = battery_state_service_peek().charge_percent;
-  char battperc[20];
-  snprintf(battperc, sizeof(battperc), "%d", battery_level);
-  strcat(battperc, "%");
-  // Draw AM PM 24H
-  /*char ampm[5];
-  if (clock_is_24h_style()){
-    snprintf(ampm, sizeof(ampm), "24H");
+  char battperc[8];
+  snprintf(battperc, sizeof(battperc), "%d%%", battery_level);
+
+  if (s_weather.has_sun) {
+    // The 12h times on a 12h watch
+    const char *sunset = clock_is_24h_style() ? s_weather.sunset24 : s_weather.sunset12;
+    const char *sunrise = clock_is_24h_style() ? s_weather.sunrise24 : s_weather.sunrise12;
+    graphics_context_set_text_color(ctx, ColorSelect(settings.Text2Color, settings.Text2ColorN));
+    graphics_draw_text(ctx, prv_sun_is_up() ? sunset : sunrise, FontSunset, config.Sunset, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentRight,GTextAlignmentCenter), NULL);
+    graphics_draw_text(ctx, safe_moon_phase(s_weather.moon), FontIcon, config.Moon, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   }
-  else if (s_hours<12){
-    snprintf(ampm, sizeof(ampm), "AM");
-  }
-  else {
-    snprintf(ampm, sizeof(ampm), "PM");
-  }*/
-  //Connection settings
-  // Prepare to draw
-  // Update connection toggle
-  //onreconnection(BTOn, connection_service_peek_pebble_app_connection());
- // bluetooth_callback(connection_service_peek_pebble_app_connection());
-
-
-  //char LocToDraw[20];
-  char SunsetToDraw[20];
- // char SunriseToDraw[20];
-  char MoonToDraw[20];
-
-  /*if (!BTOn){
-    snprintf(LocToDraw, sizeof(LocToDraw), " ");
-    snprintf(SunsetToDraw, sizeof(SunsetToDraw),  "%s", " ");
-  }
-  else if (!GPSOn){
-
-    snprintf(LocToDraw, sizeof(LocToDraw), " ");
-    snprintf(SunsetToDraw, sizeof(SunsetToDraw),  "%s", " ");
-  }
-  else {*/
-    snprintf(MoonToDraw, sizeof(MoonToDraw), "%s",moonstring);
-  //  snprintf(LocToDraw, sizeof(LocToDraw), "%s",citistring);
-  int nowthehouris = s_hours * 100 + s_minutes;
-    if (HourSunrise <= nowthehouris && nowthehouris <= HourSunset){
-    snprintf(SunsetToDraw, sizeof(SunsetToDraw), "%s",sunsetstring);
-    }
-    else{
-    snprintf(SunsetToDraw, sizeof(SunsetToDraw), "%s",sunrisestring);
-    }
-
-
-  //}
-
-
-  //Hour Band
-/*  graphics_context_set_text_color(ctx, ColorSelect(settings.HourColor, settings.HourColorN));
-  if(clock_is_24h_style()){
-    graphics_draw_text(ctx,hournow,FontHour,HourRect,GTextOverflowModeFill,GTextAlignmentRight,NULL);
-  }
-  else{
-    graphics_draw_text(ctx, hournow+(('0'==hournow[0])?1:0), FontHour, HourRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentRight,GTextAlignmentRight), NULL);
-  } //graphics_draw_text(ctx, "47", FontHour, HourRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentRight,GTextAlignmentRight), NULL);
-
-  //Min Band
-  graphics_context_set_text_color(ctx, ColorSelect(settings.MinColor, settings.MinColorN));
-  graphics_draw_text(ctx, minnow, FontHour, MinRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentLeft,GTextAlignmentRight), NULL);
-  */
-  //dates band
-  graphics_context_set_text_color(ctx, ColorSelect(settings.Text2Color, settings.Text2ColorN));
-  graphics_draw_text(ctx, SunsetToDraw, FontSunset, SunsetRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentRight,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx, MoonToDraw, FontIcon, MoonRect, GTextOverflowModeFill, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-
-//  graphics_context_set_text_color(ctx,ColorSelect(settings.Text4Color,settings.Text4ColorN));
-//  graphics_draw_text(ctx, LocToDraw, FontCity, CitiRect, GTextOverflowModeTrailingEllipsis, PBL_IF_ROUND_ELSE(GTextAlignmentRight,GTextAlignmentCenter), NULL);
 
   graphics_context_set_text_color(ctx, ColorSelect(settings.Text3Color, settings.Text3ColorN));
-  graphics_draw_text(ctx, datenow, FontDate, DateRect, GTextOverflowModeWordWrap, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-  graphics_draw_text(ctx, battperc, FontBattery, BatteryRect, GTextOverflowModeWordWrap, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentCenter), NULL);
+  graphics_draw_text(ctx, datenow, FontDate, config.Date, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, battperc, FontBattery, config.Battery, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 
   graphics_context_set_text_color(ctx, ColorSelect(settings.Text6Color, settings.Text6ColorN));
-  graphics_draw_text(ctx, daynow, FontDate2, DateRect2, GTextOverflowModeWordWrap, PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
+  graphics_draw_text(ctx, daynow, FontDate2, config.Date2, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 }
 
 
 static void layer_update_proc_sunset(Layer * layer2, GContext * ctx2){
-   // Create Rects
-//  GRect bounds = layer_get_bounds(layer2);
-   GRect SunsetIconRect =
-    (PBL_IF_ROUND_ELSE(
-   //   GRect(0,104,54,20),
-      GRect(28,104,28,20),
-      GRect(0,54,38,20)));
-
- //onreconnection(BTOn, connection_service_peek_pebble_app_connection());
-// bluetooth_callback(connection_service_peek_pebble_app_connection());
-
- char SunsetIconToDraw[20];
-  char SunsetIconToShow[20];
-  int nowthehouris = s_hours * 100 + s_minutes;
-   if (HourSunrise <= nowthehouris && nowthehouris <= HourSunset){
-      snprintf(SunsetIconToShow, sizeof(SunsetIconToShow),  "%s", "\U0000F052");
+  if (!s_weather.has_sun) {
+    return;
   }
-  else{
-      snprintf(SunsetIconToShow, sizeof(SunsetIconToShow),  "%s",  "\U0000F051");
-  }
+  // Sunset icon by day, sunrise icon by night
+  const char *SunsetIconToDraw = prv_sun_is_up() ? "\U0000F052" : "\U0000F051";
 
-
-
-  /*if (!BTOn){
-       snprintf(SunsetIconToDraw, sizeof(SunsetIconToDraw),  "%s"," ");
-  }
-  else if (!GPSOn){
-    snprintf(SunsetIconToDraw, sizeof(SunsetIconToDraw),  "%s", " ");
-  }
-  else*/ if (strcmp(sunsetstring, "") == 0){
-    snprintf(SunsetIconToDraw, sizeof(SunsetIconToDraw),  "%s", " ");
-  }
-  else {
-    snprintf(SunsetIconToDraw, sizeof(SunsetIconToDraw), "%s",SunsetIconToShow/*"\U0000F052"*/);
-  }
-
- graphics_context_set_text_color(ctx2, ColorSelect(settings.Text2Color, settings.Text2ColorN));
- graphics_draw_text(ctx2, SunsetIconToDraw, FontWeatherIcons, SunsetIconRect, GTextOverflowModeFill,PBL_IF_ROUND_ELSE(GTextAlignmentCenter,GTextAlignmentCenter), NULL);
-
+  graphics_context_set_text_color(ctx2, ColorSelect(settings.Text2Color, settings.Text2ColorN));
+  graphics_draw_text(ctx2, SunsetIconToDraw, FontWeatherIcons, config.SunsetIcon, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
 static void layer_update_proc_bt(Layer * layer3, GContext * ctx3){
-   // Create Rects
-//  GRect bounds = layer_get_bounds(layer2);
-
-  GRect BTIconRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(122,144,38,20),
-      GRect(0,120,19,20)));
-
- onreconnection(BTOn, connection_service_peek_pebble_app_connection());
- bluetooth_callback(connection_service_peek_pebble_app_connection());
-
- graphics_context_set_text_color(ctx3, ColorSelect(settings.Text3Color, settings.Text3ColorN));
- graphics_draw_text(ctx3, "z", FontIcon2, BTIconRect, GTextOverflowModeFill,GTextAlignmentCenter, NULL);
-
+  graphics_context_set_text_color(ctx3, ColorSelect(settings.Text3Color, settings.Text3ColorN));
+  graphics_draw_text(ctx3, "z", FontIcon2, config.BTIcon, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
 static void layer_update_proc_qt(Layer * layer4, GContext * ctx4){
-   // Create Rects
-//  GRect bounds = layer_get_bounds(layer2);
-
-  GRect QTIconRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(122,22,38,20),
-      GRect(18,120,19,20)));
-
- quiet_time_icon();
-
- graphics_context_set_text_color(ctx4, ColorSelect(settings.Text3Color, settings.Text3ColorN));
- graphics_draw_text(ctx4, "\U0000E061", FontIcon2, QTIconRect, GTextOverflowModeFill,GTextAlignmentCenter, NULL);
-
+  graphics_context_set_text_color(ctx4, ColorSelect(settings.Text3Color, settings.Text3ColorN));
+  graphics_draw_text(ctx4, "\U0000E061", FontIcon2, config.QTIcon, GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
-
-/*static void layer_update_proc_step_icon(Layer * layer5, GContext * ctx5){
-   // Create Rects
-//  GRect bounds = layer_get_bounds(layer2);
-
-  GRect StepIconRect =
-    (PBL_IF_ROUND_ELSE(
-      GRect(24,126+10,20,20),
-        PBL_IF_MICROPHONE_ELSE (
-            GRect(0,136,36,22),
-            GRect(-20,-20,0,0)))) ;
-
-
- graphics_context_set_text_color(ctx5, ColorSelect(settings.Text3Color, settings.Text3ColorN));
- graphics_draw_text(ctx5, "\U0000E022", FontIcon3 , StepIconRect, GTextOverflowModeFill,GTextAlignmentCenter, NULL);
-
-}*/
 
 /////////////////////////////////////////
 ////Init: Handle Settings and Weather////
@@ -961,327 +694,188 @@ static void prv_load_settings(){
   // Load the default settings
   prv_default_settings();
   // Read settings from persistent storage, if they exist
-  persist_read_data(SETTINGS_KEY, & settings, sizeof(settings));
+  int bytes_read = persist_read_data(SETTINGS_KEY, & settings, sizeof(settings));
+  // Settings saved by 2.x are shorter: fields added since keep their defaults
+  if (bytes_read <= (int)offsetof(ClaySettings, UseWeather)) {
+    settings.UseWeather = true;   // saved before weather could be switched off
+  }
+  if (bytes_read <= (int)offsetof(ClaySettings, ShakeToRefreshWeather)) {
+    // saved before the Bluetooth and weather-refresh options: as 2.x behaved, plus shake to refresh
+    snprintf(settings.VibeMode, sizeof(settings.VibeMode), "%s", "0");
+    settings.ShowBTQTIcons = true;
+    settings.RefreshWeatherOnLaunch = false;
+    settings.ShakeToRefreshWeather = true;
+  }
+  if (bytes_read <= (int)offsetof(ClaySettings, ReconnectBuzz)) {
+    settings.ReconnectBuzz = true;   // saved before it could be switched off
+  }
+  settings.VibeMode[sizeof(settings.VibeMode) - 1] = '\0';
 }
 // Save the settings to persistent storage
 static void prv_save_settings(){
   persist_write_data(SETTINGS_KEY, & settings, sizeof(settings));
- // update_dont_rotate();
- // update_rotation();
 }
-// Handle the response from AppMessage
+
+static void prv_load_weather(){
+  memset(&s_weather, 0, sizeof(s_weather));
+  if (persist_exists(WEATHER_CACHE_KEY) &&
+      persist_read_data(WEATHER_CACHE_KEY, &s_weather, sizeof(s_weather)) != (int)sizeof(s_weather)) {
+    // Something else was saved under this key: start again
+    memset(&s_weather, 0, sizeof(s_weather));
+  }
+  if (!s_weather.has_sun) {
+    // No sunrise/sunset from the phone yet: the night theme uses the fallback times
+    s_weather.sunrise_hhmm = NIGHT_FALLBACK_SUNRISE;
+    s_weather.sunset_hhmm = NIGHT_FALLBACK_SUNSET;
+  }
+  s_weather_time = persist_exists(WEATHER_TIME_KEY) ? (time_t)persist_read_int(WEATHER_TIME_KEY) : 0;
+}
+
+static void prv_save_weather(){
+  persist_write_data(WEATHER_CACHE_KEY, &s_weather, sizeof(s_weather));
+  persist_write_int(WEATHER_TIME_KEY, (int32_t)s_weather_time);
+}
+
+// A colour setting, if this message has it
+static void prv_read_colour(DictionaryIterator *iter, uint32_t key, GColor *out){
+  Tuple *t = dict_find(iter, key);
+  if (t) {
+    *out = GColorFromHEX(messages_tuple_int(t));
+  }
+}
+
+// A toggle setting, if this message has it
+static void prv_read_bool(DictionaryIterator *iter, uint32_t key, bool *out){
+  Tuple *t = dict_find(iter, key);
+  if (t) {
+    *out = messages_tuple_int(t) != 0;
+  }
+}
+
+// A text value from the phone, if this message has it
+static bool prv_read_text(DictionaryIterator *iter, uint32_t key, char *out, size_t size){
+  Tuple *t = dict_find(iter, key);
+  if (t) {
+    messages_tuple_text(t, out, size);
+    return true;
+  }
+  return false;
+}
+
+// Handle the response from AppMessage: settings (after Save) and weather arrive as separate messages
 static void prv_inbox_received_handler(DictionaryIterator * iter, void * context){
-  s_loop = s_loop + 1;
-  if (s_loop == 1){
-    //Clean vars
-  //  strcpy(tempstring, "");
-  //  strcpy(condstring, "");
-    strcpy(citistring, " ");
-  //  strcpy(windstring, "");
- //   strcpy(sunsetstring, " ");
-  //  strcpy(iconnowstring, "");
-  //  strcpy(iconforestring, "");
- //   strcpy(tempforestring, "");
+  bool got_settings = false, got_weather = false, got_sun = false;
 
-  }
-  // Background Color
-  /*Tuple * bg1_color_t = dict_find(iter, MESSAGE_KEY_Back1Color);
-  if (bg1_color_t){
-    settings.Back1Color = GColorFromHEX(bg1_color_t-> value -> int32);
-  }
-  Tuple * nbg1_color_t = dict_find(iter, MESSAGE_KEY_Back1ColorN);
-  if (nbg1_color_t){
-    settings.Back1ColorN = GColorFromHEX(nbg1_color_t-> value -> int32);
-  }*/
-  Tuple * fr_color_t = dict_find(iter, MESSAGE_KEY_FrameColor);
-  if (fr_color_t){
-    settings.FrameColor = GColorFromHEX(fr_color_t-> value -> int32);
-  }
-  Tuple * nfr_color_t = dict_find(iter, MESSAGE_KEY_FrameColorN);
-  if (nfr_color_t){
-    settings.FrameColorN = GColorFromHEX(nfr_color_t-> value -> int32);
-  }
-   Tuple * fr1_color_t = dict_find(iter, MESSAGE_KEY_FrameColor1);
-  if (fr1_color_t){
-    settings.FrameColor1 = GColorFromHEX(fr1_color_t-> value -> int32);
-  }
-  Tuple * nfr1_color_t = dict_find(iter, MESSAGE_KEY_FrameColor1N);
-  if (nfr1_color_t){
-    settings.FrameColor1N = GColorFromHEX(nfr1_color_t-> value -> int32);
-  }
-   Tuple * fr2_color_t = dict_find(iter, MESSAGE_KEY_FrameColor2);
-  if (fr2_color_t){
-    settings.FrameColor2 = GColorFromHEX(fr2_color_t-> value -> int32);
-  }
-  Tuple * nfr2_color_t = dict_find(iter, MESSAGE_KEY_FrameColor2N);
-  if (nfr2_color_t){
-    settings.FrameColor2N = GColorFromHEX(nfr2_color_t-> value -> int32);
-  }
-  ///////////
-   Tuple * sd1_color_t = dict_find(iter, MESSAGE_KEY_SideColor1);
-  if (sd1_color_t){
-    settings.SideColor1 = GColorFromHEX(sd1_color_t-> value -> int32);
-  }
-  Tuple * nsd1_color_t = dict_find(iter, MESSAGE_KEY_SideColor1N);
-  if (nsd1_color_t){
-    settings.SideColor1N = GColorFromHEX(nsd1_color_t-> value -> int32);
-  }
-   Tuple * sd2_color_t = dict_find(iter, MESSAGE_KEY_SideColor2);
-  if (sd2_color_t){
-    settings.SideColor2 = GColorFromHEX(sd2_color_t-> value -> int32);
-  }
-  Tuple * nsd2_color_t = dict_find(iter, MESSAGE_KEY_SideColor2N);
-  if (nsd2_color_t){
-    settings.SideColor2N = GColorFromHEX(nsd2_color_t-> value -> int32);
-  }
-  ////////////
-  Tuple * tx1_color_t = dict_find(iter, MESSAGE_KEY_Text1Color);
-  if (tx1_color_t){
-    settings.Text1Color = GColorFromHEX(tx1_color_t-> value -> int32);
-  }
-  Tuple * ntx1_color_t = dict_find(iter, MESSAGE_KEY_Text1ColorN);
-  if (ntx1_color_t){
-    settings.Text1ColorN = GColorFromHEX(ntx1_color_t-> value -> int32);
-  }
-  ///////////////////////////////
-  Tuple * hr_color_t = dict_find(iter, MESSAGE_KEY_HourColor);
-  if (hr_color_t){
-    settings.HourColor = GColorFromHEX(hr_color_t-> value -> int32);
-  }
-  Tuple * nthr_color_t = dict_find(iter, MESSAGE_KEY_HourColorN);
-  if (nthr_color_t){
-    settings.HourColorN = GColorFromHEX(nthr_color_t-> value -> int32);
-  }
-  Tuple * min_color_t = dict_find(iter, MESSAGE_KEY_MinColor);
-  if (min_color_t){
-    settings.MinColor = GColorFromHEX(min_color_t-> value -> int32);
-  }
-  Tuple * ntmin_color_t = dict_find(iter, MESSAGE_KEY_MinColorN);
-  if (ntmin_color_t){
-    settings.MinColorN = GColorFromHEX(ntmin_color_t-> value -> int32);
-  }
-  ///////////////////////////////
-  Tuple * tx2_color_t = dict_find(iter, MESSAGE_KEY_Text2Color);
-  if (tx2_color_t){
-    settings.Text2Color = GColorFromHEX(tx2_color_t-> value -> int32);
-  }
-  Tuple * ntx2_color_t = dict_find(iter, MESSAGE_KEY_Text2ColorN);
-  if (ntx2_color_t){
-    settings.Text2ColorN = GColorFromHEX(ntx2_color_t-> value -> int32);
-  }
-   Tuple * tx3_color_t = dict_find(iter, MESSAGE_KEY_Text3Color);
-  if (tx3_color_t){
-    settings.Text3Color = GColorFromHEX(tx3_color_t-> value -> int32);
-  }
-  Tuple * ntx3_color_t = dict_find(iter, MESSAGE_KEY_Text3ColorN);
-  if (ntx3_color_t){
-    settings.Text3ColorN = GColorFromHEX(ntx3_color_t-> value -> int32);
-  }
-  Tuple * tx4_color_t = dict_find(iter,MESSAGE_KEY_Text4Color);
-  if (tx4_color_t){
-    settings.Text4Color = GColorFromHEX(tx4_color_t-> value -> int32);
-    }
-  Tuple * ntx4_color_t = dict_find(iter, MESSAGE_KEY_Text4ColorN);
-  if(ntx4_color_t){
-    settings.Text4ColorN = GColorFromHEX(ntx4_color_t-> value -> int32);
-  }
-  Tuple * tx5_color_t = dict_find(iter,MESSAGE_KEY_Text5Color);
-  if (tx5_color_t){
-    settings.Text5Color = GColorFromHEX(tx5_color_t-> value -> int32);
-    }
-  Tuple * ntx5_color_t = dict_find(iter, MESSAGE_KEY_Text5ColorN);
-  if(ntx5_color_t){
-    settings.Text5ColorN = GColorFromHEX(ntx5_color_t-> value -> int32);
-  }
-   Tuple * tx6_color_t = dict_find(iter,MESSAGE_KEY_Text6Color);
-  if (tx6_color_t){
-    settings.Text6Color = GColorFromHEX(tx6_color_t-> value -> int32);
-    }
-  Tuple * ntx6_color_t = dict_find(iter, MESSAGE_KEY_Text6ColorN);
-  if(ntx6_color_t){
-    settings.Text6ColorN = GColorFromHEX(ntx6_color_t-> value -> int32);
-  }
-   //Control of data from http
-  // Weather Cond
-  Tuple * wcond_t = dict_find(iter, MESSAGE_KEY_WeatherCond);
-  if (wcond_t){
-    snprintf(condstring, sizeof(condstring), "%s", wcond_t -> value -> cstring);
-  }
-  // Weather Temp
-  Tuple * wtemp_t = dict_find(iter, MESSAGE_KEY_WeatherTemp);
-  if (wtemp_t){
-    snprintf(tempstring, sizeof(tempstring), "%s", wtemp_t -> value -> cstring);
-  }
-   Tuple * wwind_t = dict_find(iter, MESSAGE_KEY_WeatherWind);
-  if (wwind_t){
-    snprintf(windstring, sizeof(windstring), "%s", wwind_t -> value -> cstring);
-  }
+  //// Settings
+  // (every settings message carries NightTheme, so it marks the message as settings)
+  got_settings = dict_find(iter, MESSAGE_KEY_NightTheme) != NULL;
+  prv_read_colour(iter, MESSAGE_KEY_FrameColor, &settings.FrameColor);
+  prv_read_colour(iter, MESSAGE_KEY_FrameColorN, &settings.FrameColorN);
+  prv_read_colour(iter, MESSAGE_KEY_FrameColor1, &settings.FrameColor1);
+  prv_read_colour(iter, MESSAGE_KEY_FrameColor1N, &settings.FrameColor1N);
+  prv_read_colour(iter, MESSAGE_KEY_FrameColor2, &settings.FrameColor2);
+  prv_read_colour(iter, MESSAGE_KEY_FrameColor2N, &settings.FrameColor2N);
+  prv_read_colour(iter, MESSAGE_KEY_SideColor1, &settings.SideColor1);
+  prv_read_colour(iter, MESSAGE_KEY_SideColor1N, &settings.SideColor1N);
+  prv_read_colour(iter, MESSAGE_KEY_SideColor2, &settings.SideColor2);
+  prv_read_colour(iter, MESSAGE_KEY_SideColor2N, &settings.SideColor2N);
+  prv_read_colour(iter, MESSAGE_KEY_Text1Color, &settings.Text1Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text1ColorN, &settings.Text1ColorN);
+  prv_read_colour(iter, MESSAGE_KEY_HourColor, &settings.HourColor);
+  prv_read_colour(iter, MESSAGE_KEY_HourColorN, &settings.HourColorN);
+  prv_read_colour(iter, MESSAGE_KEY_MinColor, &settings.MinColor);
+  prv_read_colour(iter, MESSAGE_KEY_MinColorN, &settings.MinColorN);
+  prv_read_colour(iter, MESSAGE_KEY_Text2Color, &settings.Text2Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text2ColorN, &settings.Text2ColorN);
+  prv_read_colour(iter, MESSAGE_KEY_Text3Color, &settings.Text3Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text3ColorN, &settings.Text3ColorN);
+  prv_read_colour(iter, MESSAGE_KEY_Text4Color, &settings.Text4Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text4ColorN, &settings.Text4ColorN);
+  prv_read_colour(iter, MESSAGE_KEY_Text5Color, &settings.Text5Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text5ColorN, &settings.Text5ColorN);
+  prv_read_colour(iter, MESSAGE_KEY_Text6Color, &settings.Text6Color);
+  prv_read_colour(iter, MESSAGE_KEY_Text6ColorN, &settings.Text6ColorN);
 
-     Tuple * wwindave_t = dict_find(iter, MESSAGE_KEY_WindFore);
-  if (wwindave_t){
-    snprintf(windavestring, sizeof(windavestring), "%s", wwindave_t -> value -> cstring);
-  }
-    //Hour Sunrise and Sunset
-  Tuple * sunrise_t = dict_find(iter, MESSAGE_KEY_HourSunrise);
-  if (sunrise_t){
-    HourSunrise = (int) sunrise_t -> value -> int32;
-  }
-  Tuple * sunset_t = dict_find(iter, MESSAGE_KEY_HourSunset);
-  if (sunset_t){
-    HourSunset = (int) sunset_t -> value -> int32;
-  }
-  Tuple * sunset_dt = dict_find(iter, MESSAGE_KEY_WEATHER_SUNSET_KEY);
-  if (sunset_dt){
-     snprintf(sunsetstring, sizeof(sunsetstring), "%s", sunset_dt -> value -> cstring);
-  }
-   Tuple * sunrise_dt = dict_find(iter, MESSAGE_KEY_WEATHER_SUNRISE_KEY);
-  if (sunrise_dt){
-     snprintf(sunrisestring, sizeof(sunrisestring), "%s", sunrise_dt -> value -> cstring);
-  }
-   Tuple * iconnow_tuple = dict_find(iter, MESSAGE_KEY_IconNow);
-  //////////Add in icons and forecast hi/lo temp////////////
-  if (iconnow_tuple){
-    snprintf(iconnowstring,sizeof(iconnowstring),"%s",weather_conditions[(int)iconnow_tuple->value->int32]);
-    //  snprintf(forecast_result,sizeof(forecast_result),"%s","\U0000F002");
-}
-  Tuple * iconfore_tuple = dict_find(iter, MESSAGE_KEY_IconFore);
-  if (iconfore_tuple){
-    snprintf(iconforestring,sizeof(iconforestring),"%s",weather_conditions[(int)iconfore_tuple->value->int32]);
-    //  snprintf(forecast_result,sizeof(forecast_result),"%s","\U0000F002");
-}
-   Tuple * iconwinddirnow_tuple = dict_find(iter, MESSAGE_KEY_WindIconNow);
-  if (iconwinddirnow_tuple){
-    snprintf(windiconnowstring,sizeof(windiconnowstring),"%s",wind_direction[(int)iconwinddirnow_tuple->value->int32]);
-    //  snprintf(forecast_result,sizeof(forecast_result),"%s","\U0000F002");
-}
-   Tuple * iconwinddirave_tuple = dict_find(iter, MESSAGE_KEY_WindIconAve);
-  if (iconwinddirave_tuple){
-    snprintf(windiconavestring,sizeof(windiconavestring),"%s",wind_direction[(int)iconwinddirave_tuple->value->int32]);
-    //  snprintf(forecast_result,sizeof(forecast_result),"%s","\U0000F002");
-}
-  Tuple * wforetemp_t = dict_find(iter, MESSAGE_KEY_TempFore);
-  if (wforetemp_t){
-    snprintf(temphistring, sizeof(temphistring), "%s", wforetemp_t -> value -> cstring);
-  }
-
-  Tuple * wforetemplow_t = dict_find(iter, MESSAGE_KEY_TempForeLow);
-  if (wforetemplow_t){
-    snprintf(templowstring, sizeof(templowstring), "%s", wforetemplow_t -> value -> cstring);
-  }
-
-  Tuple * moon_tuple = dict_find(iter, MESSAGE_KEY_MoonPhase);
-  if (moon_tuple){
-    snprintf(moonstring,sizeof(moonstring),"%s",moon_phase[(int)moon_tuple->value->int32]);
-    //  snprintf(forecast_result,sizeof(forecast_result),"%s","\U0000F002");
-}
-
-
-  // Location
-  Tuple * neigh_t = dict_find(iter, MESSAGE_KEY_NameLocation);
-  if (neigh_t){
-    snprintf(citistring, sizeof(citistring), "%s", neigh_t -> value -> cstring);
-  }
-  //Control of data gathered for http
-  APP_LOG(APP_LOG_LEVEL_DEBUG, "After loop %d temp is %s Cond is %s and City is %s and Wind is %s", s_loop, tempstring, condstring, citistring, windstring);
-  APP_LOG(APP_LOG_LEVEL_DEBUG, "Sunrise is %d Sunset is %d SunsetDisplay is %s", HourSunrise,HourSunset,sunsetstring);
-  if (strcmp(tempstring, "") != 0 && strcmp(condstring, "") != 0 && strcmp(citistring, "")){
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "GPS fully working at loop %d", s_loop);
-    GPSOn = true;
-  } else{
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "Missing info at loop %d, GPS false", s_loop);
-    GPSOn = false;
-  }
-  //End data gathered
-  // Get display handlers
   Tuple * frequpdate = dict_find(iter, MESSAGE_KEY_UpSlider);
   if (frequpdate){
-    settings.UpSlider = (int) frequpdate -> value -> int32;
-    //Restart the counter
-    s_countdown = settings.UpSlider;
+    settings.UpSlider = messages_tuple_int(frequpdate);
   }
-  Tuple * disntheme_t = dict_find(iter, MESSAGE_KEY_NightTheme);
-  if (disntheme_t){
-    if (disntheme_t -> value -> int32 == 0){
-      settings.NightTheme = false;
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "NTHeme off");
-    } else settings.NightTheme = true;
-  }
+  prv_read_bool(iter, MESSAGE_KEY_NightTheme, &settings.NightTheme);
+  prv_read_bool(iter, MESSAGE_KEY_AddZero12h, &settings.AddZero12h);
+  prv_read_bool(iter, MESSAGE_KEY_RemoveZero24h, &settings.RemoveZero24h);
+  prv_read_bool(iter, MESSAGE_KEY_UseWeather, &settings.UseWeather);
+  prv_read_bool(iter, MESSAGE_KEY_ShowBTQTIcons, &settings.ShowBTQTIcons);
+  prv_read_bool(iter, MESSAGE_KEY_RefreshWeatherOnLaunch, &settings.RefreshWeatherOnLaunch);
+  prv_read_bool(iter, MESSAGE_KEY_ShakeToRefreshWeather, &settings.ShakeToRefreshWeather);
+  prv_read_bool(iter, MESSAGE_KEY_ReconnectBuzz, &settings.ReconnectBuzz);
+  prv_read_text(iter, MESSAGE_KEY_VibeMode, settings.VibeMode, sizeof(settings.VibeMode));
+
   Tuple * health_t = dict_find(iter, MESSAGE_KEY_HealthOff);
   if (health_t){
-    if (health_t -> value -> int32 == 0){
-      settings.HealthOff = false;
+    settings.HealthOff = messages_tuple_int(health_t) != 0;
+    if (!settings.HealthOff) {
       APP_LOG(APP_LOG_LEVEL_DEBUG, "Health on");
+      if (step_data_is_available()) {
+        health_service_events_subscribe(health_handler, NULL);
+      }
       get_step_count();
+      get_step_average();
       display_step_count();
     } else {
-      settings.HealthOff = true;
       APP_LOG(APP_LOG_LEVEL_DEBUG, "Health off");
-      snprintf(s_current_steps_buffer, sizeof(s_current_steps_buffer),
-       "%s", "");
+      health_service_events_unsubscribe();
+      s_current_steps_buffer[0] = '\0';
+      text_layer_set_text(s_step_layer, s_current_steps_buffer);
     }
   }
+  if (got_settings) {
+    text_layer_set_text_color(s_step_layer, ColorSelect(settings.Text4Color, settings.Text4ColorN));
+    prv_update_accel_subscription();
+    layer_set_hidden(s_canvas_bt_icon, !settings.ShowBTQTIcons || connection_service_peek_pebble_app_connection());
+    quiet_time_icon();
+    prv_save_settings();
+  }
 
-  Tuple * addzero12_t = dict_find(iter, MESSAGE_KEY_AddZero12h);
-  if (addzero12_t){
-    if (addzero12_t -> value -> int32 == 0){
-      settings.AddZero12h = false;
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "Add Zero 12h off");
-    } else {
-    settings.AddZero12h = true;
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "Add Zero 12h on");
-      }
+  //// Weather (only sent when the phone got it)
+  got_weather |= prv_read_text(iter, MESSAGE_KEY_WeatherTemp, s_weather.temp, sizeof(s_weather.temp));
+  got_weather |= prv_read_text(iter, MESSAGE_KEY_TempFore, s_weather.temp_hi, sizeof(s_weather.temp_hi));
+  got_weather |= prv_read_text(iter, MESSAGE_KEY_TempForeLow, s_weather.temp_low, sizeof(s_weather.temp_low));
+  got_weather |= prv_read_text(iter, MESSAGE_KEY_WeatherWind, s_weather.wind, sizeof(s_weather.wind));
+  got_weather |= prv_read_text(iter, MESSAGE_KEY_WindFore, s_weather.wind_ave, sizeof(s_weather.wind_ave));
+  Tuple *t;
+  if ((t = dict_find(iter, MESSAGE_KEY_IconNow))) { s_weather.icon = (uint8_t)messages_tuple_int(t); got_weather = true; }
+  if ((t = dict_find(iter, MESSAGE_KEY_IconFore))) { s_weather.icon_fore = (uint8_t)messages_tuple_int(t); got_weather = true; }
+  if ((t = dict_find(iter, MESSAGE_KEY_WindIconNow))) { s_weather.wind_dir = (uint8_t)messages_tuple_int(t); got_weather = true; }
+  if ((t = dict_find(iter, MESSAGE_KEY_WindIconAve))) { s_weather.wind_dir_ave = (uint8_t)messages_tuple_int(t); got_weather = true; }
+
+  //// Sunrise, sunset and moon (sent whenever the phone knows the location, weather on or off)
+  if ((t = dict_find(iter, MESSAGE_KEY_HourSunrise))) { s_weather.sunrise_hhmm = (int16_t)messages_tuple_int(t); got_sun = true; }
+  if ((t = dict_find(iter, MESSAGE_KEY_HourSunset))) { s_weather.sunset_hhmm = (int16_t)messages_tuple_int(t); got_sun = true; }
+  got_sun |= prv_read_text(iter, MESSAGE_KEY_WEATHER_SUNRISE_KEY, s_weather.sunrise24, sizeof(s_weather.sunrise24));
+  got_sun |= prv_read_text(iter, MESSAGE_KEY_WEATHER_SUNSET_KEY, s_weather.sunset24, sizeof(s_weather.sunset24));
+  got_sun |= prv_read_text(iter, MESSAGE_KEY_WEATHER_SUNRISE_KEY_12H, s_weather.sunrise12, sizeof(s_weather.sunrise12));
+  got_sun |= prv_read_text(iter, MESSAGE_KEY_WEATHER_SUNSET_KEY_12H, s_weather.sunset12, sizeof(s_weather.sunset12));
+  if ((t = dict_find(iter, MESSAGE_KEY_MoonPhase))) { s_weather.moon = (uint8_t)messages_tuple_int(t); got_sun = true; }
+
+  if (got_weather || got_sun) {
+    // The phone answered: the refresh icon goes once its minimum time is up
+    s_awaiting_reply = false;
+    if (s_refresh_timeout_timer) {
+      app_timer_cancel(s_refresh_timeout_timer);
+      s_refresh_timeout_timer = NULL;
     }
-
-  Tuple * remzero24_t = dict_find(iter, MESSAGE_KEY_RemoveZero24h);
-  if (remzero24_t){
-    if (remzero24_t -> value -> int32 == 0){
-      settings.RemoveZero24h = false;
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "Remove Zero 24h off");
-    } else {
-    settings.RemoveZero24h = true;
-    APP_LOG(APP_LOG_LEVEL_DEBUG, "Remove Zero 24h off");
-      }
+    if (got_weather) {
+      s_weather.has_weather = true;
+      s_weather.weather_at = (int32_t)time(NULL);
     }
-  /*Tuple * rot_t = dict_find(iter,MESSAGE_KEY_Rotate);
-  if (rot_t){
-    if(rot_t -> value -> int32==0){
-      settings.Rotate = false;
-   //   layer_set_hidden(effect_layer_get_layer(effect_layer_right),true);
-   //   layer_set_hidden(effect_layer_get_layer(effect_layer_left),true);
-   //   layer_set_hidden(effect_layer_get_layer(effect_layer_leftleft),true);
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "rotation set to off");
-    } else settings.Rotate = true;
+    if (got_sun) s_weather.has_sun = true;
+    s_weather_time = time(NULL);
+    prv_save_weather();
+    APP_LOG(APP_LOG_LEVEL_DEBUG, "Weather %s, sun %s-%s", got_weather ? s_weather.temp : "-", s_weather.sunrise24, s_weather.sunset24);
+  }
 
-  Tuple * dir_t = dict_find(iter, MESSAGE_KEY_RightLeft);
-  if (dir_t){
-    if (dir_t -> value -> int32 == 0 && settings.Rotate == true){
-      settings.RightLeft = false;
-    //  layer_set_hidden(effect_layer_get_layer(effect_layer_right),true);
-   //   layer_set_hidden(effect_layer_get_layer(effect_layer_left),false);
-   //   layer_set_hidden(effect_layer_get_layer(effect_layer_leftleft),false);
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "rotation set to left");
-    }
-    else if (dir_t -> value-> int32 != 0 && settings.Rotate == true){
-      settings.RightLeft = true;
-   //  layer_set_hidden(effect_layer_get_layer(effect_layer_right),false);
-   //  layer_set_hidden(effect_layer_get_layer(effect_layer_left),true);
-   //  layer_set_hidden(effect_layer_get_layer(effect_layer_leftleft),true);
-       APP_LOG(APP_LOG_LEVEL_DEBUG, "rotation set to right");
-    } }}*/
-
-  //Update colors
-  layer_mark_dirty(s_canvas_to_be_rotated);
-  layer_mark_dirty(s_canvas);
-  layer_mark_dirty(s_canvas_sunset_icon);
-  layer_mark_dirty(s_canvas_bt_icon);
-  layer_mark_dirty(s_canvas_qt_icon);
-  //  layer_mark_dirty(s_canvas_step_icon);
-  layer_mark_dirty(hour_area_layer);
-  layer_mark_dirty(minute_area_layer);
-  // Save the new settings to persistent storage
-
- // update_rotation();
-  prv_save_settings();
+  prv_update_night();
+  prv_mark_all_dirty();
 }
 
 
@@ -1294,21 +888,9 @@ static void window_load(Window * window){
   layer_set_update_proc(s_canvas_to_be_rotated, layer_update_proc_pre_rotate);
   layer_add_child(window_layer, s_canvas_to_be_rotated);
 
-//  effect_layer = layer_create(bounds);
-
- /* effect_layer_2 = effect_layer_create(PBL_IF_ROUND_ELSE(
-      GRect(0,0,180,180),
-      GRect(0, 0,144,168 )));
-  effect_layer_add_effect(effect_layer_2, effect_rotate_90_degrees, (void *)true);
- // layer_set_update_proc(effect_layer_2, layer_update_proc_rotate);
-  layer_add_child(window_get_root_layer(s_window), effect_layer_get_layer(effect_layer_2));*/
-
-
   s_canvas = layer_create(bounds4);
     layer_set_update_proc(s_canvas, layer_update_proc);
     layer_add_child(window_layer, s_canvas);
-
-
 
   s_canvas_sunset_icon = layer_create(bounds4);
     layer_set_update_proc (s_canvas_sunset_icon, layer_update_proc_sunset);
@@ -1322,109 +904,32 @@ static void window_load(Window * window){
     layer_set_update_proc (s_canvas_qt_icon, layer_update_proc_qt);
     layer_add_child(window_layer, s_canvas_qt_icon);
 
-/*  s_canvas_step_icon = layer_create(bounds4);
-     layer_add_child(window_get_root_layer(s_window), s_canvas_step_icon);
-     layer_set_update_proc (s_canvas_step_icon, layer_update_proc_step_icon);
-*/
-
-  s_step_layer = text_layer_create (PBL_IF_ROUND_ELSE(
-    GRect(0, 78, 50, 20),
-    GRect(0, 134, 38, 20)));
+  s_step_layer = text_layer_create(config.Steps);
     text_layer_set_background_color(s_step_layer, GColorClear);
-    text_layer_set_font(s_step_layer,
-                      FontSteps);
-            //          fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
+    text_layer_set_font(s_step_layer, FontSteps);
     text_layer_set_text_alignment(s_step_layer, (PBL_IF_ROUND_ELSE(GTextAlignmentRight, GTextAlignmentCenter)));
+    text_layer_set_text_color(s_step_layer, ColorSelect(settings.Text4Color, settings.Text4ColorN));
     layer_add_child(window_layer, text_layer_get_layer(s_step_layer));
 
  hour_area_layer = layer_create(bounds4);
-    layer_add_child(window_get_root_layer(s_window), hour_area_layer);
+    layer_add_child(window_layer, hour_area_layer);
     layer_set_update_proc(hour_area_layer, update_hour_area_layer);
 
   minute_area_layer = layer_create(bounds4);
-    layer_add_child(window_get_root_layer(s_window), minute_area_layer);
+    layer_add_child(window_layer, minute_area_layer);
     layer_set_update_proc(minute_area_layer, update_minute_area_layer);
-
-/*
-
-  effect_layer_right = effect_layer_create(PBL_IF_ROUND_ELSE(
-      GRect(0,0,180,180),
-      GRect(0, 0,144,168 )));
-  effect_layer_add_effect(effect_layer_right, effect_rotate_90_degrees, (void*)true);
-  layer_add_child(window_get_root_layer(s_window), effect_layer_get_layer(effect_layer_right));
-
-
-  effect_layer_left = effect_layer_create(PBL_IF_ROUND_ELSE(
-  GRect(0,0,180,180),
-    GRect(0,0,144,168)));
-  effect_layer_add_effect(effect_layer_left, effect_rotate_90_degrees, (void*)false);
-  layer_add_child(window_get_root_layer(s_window), effect_layer_get_layer(effect_layer_left));
-
- */
-  /*
-
-
-  s_sunset_icon_layer2 = text_layer_create((PBL_IF_ROUND_ELSE(
- //   GRect((bounds.size.w/2)-24, bounds.size.h-22+2, 20, 20),
-    GRect(28,126,20,20),
-    GRect(0,128+3,20,20))));
-  //bitmap_layer_set_bitmap(s_sunset_icon_layer, s_sunset_icon_bitmap);
-  text_layer_set_text_color(s_sunset_icon_layer2,ColorSelect(settings.Text2Color,settings.Text2ColorN));
-  text_layer_set_background_color(s_sunset_icon_layer2,GColorClear);
-  text_layer_set_font(s_sunset_icon_layer2,FontIcon);
-  text_layer_set_text_alignment(s_sunset_icon_layer2,GTextAlignmentCenter);
-  text_layer_set_text(s_sunset_icon_layer2,"\U0000F052");
-  //Create the Bluetooth icon GBitmap
-//  s_bt_icon_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_BT_ICON);
-
-  // Create the BitmapLayer to display the GBitmap
-  s_bt_icon_layer2 = text_layer_create(PBL_IF_ROUND_ELSE(
-//    GRect((bounds4.size.w/4*3) - 15, 30, 30, 30),
-//    GRect((bounds4.size.w/4*3) - 12,10,30,30)));
-     GRect(28,126,20,20),
-     GRect(0,128+3,20,20)));
-  text_layer_set_text_color(s_bt_icon_layer2,ColorSelect(settings.Text2Color,settings.Text2ColorN));
-  text_layer_set_background_color(s_bt_icon_layer2,GColorClear);
-  text_layer_set_font(s_bt_icon_layer2,FontIcon2);
-  text_layer_set_text_alignment(s_bt_icon_layer2,GTextAlignmentCenter);
-  text_layer_set_text(s_bt_icon_layer2, "z");
-
-  layer_add_child(window_layer, text_layer_get_layer(s_bt_icon_layer2));
-  layer_add_child(window_layer, text_layer_get_layer(s_sunset_icon_layer2));*/
-
-
-
 }
 
 
 static void window_unload(Window * window){
   layer_destroy(s_canvas_to_be_rotated);
- // effect_layer_destroy(effect_layer_right);
- // effect_layer_destroy(effect_layer_left);
- // effect_layer_destroy(effect_layer_leftleft);
-//    effect_layer_destroy(effect_layer_3);
-  //text_layer_destroy(s_sunset_icon_layer2);
-  //text_layer_destroy(s_bt_icon_layer2);
-  text_layer_destroy    (s_step_layer);
-  //text_layer_destroy  (s_weather_icon_layer);
- // text_layer_destroy  (s_forecast_icon_layer);
+  text_layer_destroy(s_step_layer);
   layer_destroy(s_canvas);
-   layer_destroy(hour_area_layer);
+  layer_destroy(hour_area_layer);
   layer_destroy(minute_area_layer);
   layer_destroy(s_canvas_sunset_icon);
   layer_destroy(s_canvas_bt_icon);
   layer_destroy(s_canvas_qt_icon);
- // layer_destroy(s_canvas_step_icon);
- // if (effect_layer != NULL) {
-	//  effect_layer_destroy(effect_layer);
- // }
-  window_destroy(s_window);
-//  fonts_unload_custom_font(FontHour);
-  fonts_unload_custom_font(FontIcon);
-  fonts_unload_custom_font(FontIcon2);
-  fonts_unload_custom_font(FontIcon3);
-  fonts_unload_custom_font(FontWeatherIcons);
-  ffont_destroy(time_font);
 }
 void main_window_push(){
   s_window = window_create();
@@ -1433,102 +938,25 @@ void main_window_push(){
     .unload = window_unload,
   });
   window_stack_push(s_window, true);
-
-//   update_time();
 }
 void main_window_update(int hours, int minutes, int weekday, int day){
   s_hours = hours;
   s_minutes = minutes;
   s_day = day;
   s_weekday = weekday;
-
-  layer_mark_dirty(s_canvas);
-  layer_mark_dirty(s_canvas_to_be_rotated);
-  layer_mark_dirty(s_canvas_sunset_icon);
-  layer_mark_dirty(s_canvas_bt_icon);
-  layer_mark_dirty(s_canvas_qt_icon);
- // layer_mark_dirty(s_canvas_step_icon);
-  layer_mark_dirty(hour_area_layer);
-  layer_mark_dirty(minute_area_layer);
-
- /////// update_rotation(); ///use this one
-
+  prv_update_night();
+  prv_mark_all_dirty();
 }
 
 static void tick_handler(struct tm * time_now, TimeUnits changed){
-
   main_window_update(time_now -> tm_hour, time_now -> tm_min, time_now -> tm_wday, time_now -> tm_mday);
-  //update_time();
-  APP_LOG(APP_LOG_LEVEL_DEBUG, "Tick at %d", time_now -> tm_min);
-  s_loop = 0;
-  if (s_countdown == 0){
-    //Reset
-    s_countdown = settings.UpSlider;
-  } else{
-    s_countdown = s_countdown - 1;
-  }
-  APP_LOG(APP_LOG_LEVEL_DEBUG, "Countdown to update %d", s_countdown);
-  // Evaluate if is day or night
-  int nowthehouris = s_hours * 100 + s_minutes;
-  if (HourSunrise <= nowthehouris && nowthehouris <= HourSunset){
-    IsNightNow = false;
-  } else{
-    IsNightNow = true;
-  }
-  // Extra catch on sunrise and sunset
-  if (nowthehouris == HourSunrise || nowthehouris == HourSunset){
-    s_countdown = 1;
-  }
-  if (GPSOn && settings.NightTheme){
-    //Extra catch around 1159 to gather information of today
-    if (nowthehouris == 1159 && s_countdown > 5){
-      s_countdown = 1;
-    };
-    // Change Color of background
-    layer_mark_dirty(s_canvas_to_be_rotated);
-    layer_mark_dirty(s_canvas);
-    layer_mark_dirty(s_canvas_sunset_icon);
-    layer_mark_dirty(s_canvas_bt_icon);
-    layer_mark_dirty(s_canvas_qt_icon);
-   // layer_mark_dirty(s_canvas_step_icon);
-    layer_mark_dirty(hour_area_layer);
-    layer_mark_dirty(minute_area_layer);
-
-  }
-  // Get weather update every requested minutes and extra request 5 minutes earlier
-  if (s_countdown == 0 || s_countdown == 5){
-      APP_LOG(APP_LOG_LEVEL_DEBUG, "Update weather at %d", time_now -> tm_min);
-      request_watchjs();
-  }
-  //If GPS was off request weather every 15 minutes
-  if (!GPSOn){
-      if (settings.UpSlider > 15){
-        if (s_countdown % 15 == 0){
-          APP_LOG(APP_LOG_LEVEL_DEBUG, "Attempt to request GPS on %d", time_now -> tm_min);
-          request_watchjs();
-        }
-      }
-    }
- }
+  quiet_time_icon();
+  prv_request_if_due();
+}
 
 static void init(){
-  //color_loser = GColorRed;
-  //color_winner = GColorJaegerGreen;
-
   prv_load_settings();
-  // Listen for AppMessages
-  //Starting loop at 0
-  s_loop = 0;
-  s_countdown = settings.UpSlider;
-  //Clean vars
- // strcpy(tempstring, "");
-  //strcpy(condstring, "");
-  strcpy(citistring, " ");
- // strcpy(windstring,"");
- // strcpy(sunsetstring, " ");
-  // strcpy(iconnowstring, "");
-  //  strcpy(iconforestring, "");
-  //  strcpy(tempforestring, "");
+  prv_load_weather();
 
   time_t now = time(NULL);
   struct tm *t = localtime(&now);
@@ -1536,29 +964,44 @@ static void init(){
   s_minutes=t->tm_min;
   s_day=t->tm_mday;
   s_weekday=t->tm_wday;
+  prv_update_night();
+
   //Register and open
+  // Inbox: the biggest message is the settings (about 34 values, ~400 bytes once the phone-only
+  // settings are stripped); weather goes in its own, smaller message. Outbox: one "weather please" byte.
   app_message_register_inbox_received(prv_inbox_received_handler);
-  app_message_open(512, 512);
+#ifdef PBL_PLATFORM_APLITE
+  messages_open(640, MESSAGES_OUTBOX_INT32S(1));
+#else
+  messages_open(1024, MESSAGES_OUTBOX_INT32S(1));
+#endif
+
   // Load Fonts
-   // allocate fonts
- // time_font =  ffont_create_from_resource(RESOURCE_ID_OPENSANSCON_FFONT);
-   time_font =  ffont_create_from_resource(RESOURCE_ID_FONT_STEELFISH);
- // time_font = ffont_create_from_resource(RESOURCE_ID_FONT_DINCONBOLD);
- /* FontHour = fonts_load_custom_font(resource_get_handle(
-      PBL_IF_ROUND_ELSE(RESOURCE_ID_FONT_DINCON_BOLD_60,
-              PBL_IF_MICROPHONE_ELSE(RESOURCE_ID_FONT_DINCON_BOLD_64,RESOURCE_ID_FONT_DINCON_BOLD_56))));*/
+  time_font =  ffont_create_from_resource(RESOURCE_ID_FONT_STEELFISH);
+#ifdef BIG_SCREEN
+  // Gothic stops at 28, so the date number stays at 28
+  FontDate = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  FontDate2 = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+  FontBattery= fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  FontSunset = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  FontWeather = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  FontSteps = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  FontWind = fonts_get_system_font(FONT_KEY_GOTHIC_24);
+  FontIcon = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHERICONS_24));
+  FontWeatherIcons = FontIcon;
+  FontIcon2 = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_21));
+#else
   FontDate = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
   FontDate2 = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
   FontBattery= fonts_get_system_font(FONT_KEY_GOTHIC_14);
   FontSunset = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  FontIcon = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHERICONS_20));
-  FontIcon2 = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_16));
-  FontIcon3 = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_18));
   FontWeather = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  FontCity = PBL_IF_ROUND_ELSE(fonts_get_system_font(FONT_KEY_GOTHIC_14),fonts_get_system_font(FONT_KEY_GOTHIC_09));
-  FontWeatherIcons = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHERICONS_18));
   FontSteps = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
   FontWind = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  FontIcon = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHERICONS_20));
+  FontWeatherIcons = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHERICONS_18));
+  FontIcon2 = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_16));
+#endif
 
   main_window_push();
   // Register with Event Services
@@ -1570,16 +1013,39 @@ static void init(){
   connection_service_subscribe((ConnectionHandlers){
     .pebble_app_connection_handler = bluetooth_vibe_icon
   });
-  bluetooth_vibe_icon(connection_service_peek_pebble_app_connection());
- // handle_battery(battery_state_service_peek());
+  // Bluetooth icon now, without a buzz. An outage that ended while another app was open is
+  // forgotten (no buzz for it); if the phone is away now, the outage starts now.
+  bool connected = connection_service_peek_pebble_app_connection();
+  layer_set_hidden(s_canvas_bt_icon, !settings.ShowBTQTIcons || connected);
+  if (connected) {
+    persist_write_int(TETHER_DROP_KEY, 0);
+  } else if (!persist_exists(TETHER_DROP_KEY) || persist_read_int(TETHER_DROP_KEY) == 0) {
+    persist_write_int(TETHER_DROP_KEY, (int32_t)time(NULL));
+  }
+  quiet_time_icon();
+  prv_update_accel_subscription();
+  // Weather at launch only if asked for, or due (going in and out of menus doesn't fetch it again)
+  s_launch_timer = app_timer_register(LAUNCH_REQUEST_MS, prv_launch_request, NULL);
 }
 static void deinit(){
   tick_timer_service_unsubscribe();
   app_message_deregister_callbacks(); //Destroy the callbacks for clean up
-//   tick_timer_service_unsubscribe();
-  battery_state_service_unsubscribe();
   connection_service_unsubscribe();
   health_service_events_unsubscribe();
+  if (s_accel_subscribed) accel_tap_service_unsubscribe();
+  // Every timer is cancelled before the window goes
+  if (s_reconnect_timer) { app_timer_cancel(s_reconnect_timer); s_reconnect_timer = NULL; }
+  if (s_launch_timer) { app_timer_cancel(s_launch_timer); s_launch_timer = NULL; }
+  if (s_refresh_min_timer) { app_timer_cancel(s_refresh_min_timer); s_refresh_min_timer = NULL; }
+  if (s_refresh_timeout_timer) { app_timer_cancel(s_refresh_timeout_timer); s_refresh_timeout_timer = NULL; }
+  if (s_vibe_shake_timer) { app_timer_cancel(s_vibe_shake_timer); s_vibe_shake_timer = NULL; }
+  window_destroy(s_window);
+  fonts_unload_custom_font(FontIcon);
+#ifndef BIG_SCREEN
+  fonts_unload_custom_font(FontWeatherIcons);
+#endif
+  fonts_unload_custom_font(FontIcon2);
+  ffont_destroy(time_font);
 }
 int main(){
   init();
