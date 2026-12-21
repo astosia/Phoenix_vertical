@@ -1,7 +1,7 @@
 #include <pebble.h>
 #include "main.h"
 #include "weekday.h"
-#include "effect_layer.h"
+//#include "effect_layer.h"
 #include <pebble-fctx/fctx.h>
 #include <pebble-fctx/fpath.h>
 #include <pebble-fctx/ffont.h>

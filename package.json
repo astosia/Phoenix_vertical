@@ -13,6 +13,7 @@
             "configurable",
             "health"
         ],
+        "manifestVersion": 1,
         "displayName": "phoenix too",
         "enableMultiJS": true,
         "messageKeys": [
@@ -85,25 +86,25 @@
         "resources": {
             "media": [
                 {
-                    "file": "fonts/Dripicons",
+                    "file": "fonts/Dripicons.ttf",
                     "name": "FONT_DRIPICONS_18",
                     "targetPlatforms": null,
                     "type": "font"
                 },
                 {
-                    "file": "fonts/Dripicons",
+                    "file": "fonts/Dripicons.ttf",
                     "name": "FONT_DRIPICONS_16",
                     "targetPlatforms": null,
                     "type": "font"
                 },
                 {
-                    "file": "fonts/Weathericons",
+                    "file": "fonts/Weathericons.ttf",
                     "name": "FONT_WEATHERICONS_20",
                     "targetPlatforms": null,
                     "type": "font"
                 },
                 {
-                    "file": "fonts/Weathericons",
+                    "file": "fonts/Weathericons.ttf",
                     "name": "FONT_WEATHERICONS_18",
                     "targetPlatforms": null,
                     "type": "font"
@@ -127,19 +128,19 @@
                     "type": "bitmap"
                 },
                 {
-                    "file": "data/STEELFISH BIG",
+                    "file": "data/STEELFISH BIG.ffont",
                     "name": "FONT_STEELFISH",
                     "targetPlatforms": null,
                     "type": "raw"
                 },
                 {
-                    "file": "data/Open sans ffont",
+                    "file": "data/Open sans ffont.ffont",
                     "name": "OPENSANSCON_FFONT",
                     "targetPlatforms": null,
                     "type": "raw"
                 },
                 {
-                    "file": "data/DIN",
+                    "file": "data/DIN.ffont",
                     "name": "FONT_DINCONBOLD",
                     "targetPlatforms": null,
                     "type": "raw"
